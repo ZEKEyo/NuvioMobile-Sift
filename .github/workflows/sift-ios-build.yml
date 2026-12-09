@@ -17,11 +17,13 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26
+    # GitHub's Xcode 27 image: the app uses iOS 27 APIs that Xcode 26 doesn't have.
+    runs-on: xcode-27
     timeout-minutes: 120
     env:
       GRADLE_OPTS: -Dfile.encoding=UTF-8
-      IOS_CONFIGURATION: Release
+      # Debug: the release build's optimizer took about 2 hours on GitHub's free Macs.
+      IOS_CONFIGURATION: ${{ vars.SIFT_IOS_CONFIGURATION || 'Debug' }}
       KOTLIN_DAEMON_JVMARGS: -Xmx2048M
       NUVIO_GRADLE_JVMARGS: -Xmx4608M -Dfile.encoding=UTF-8 -XX:MaxMetaspaceSize=768M
       NUVIO_KOTLIN_NATIVE_JVMARGS: -Xmx4608M
