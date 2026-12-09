@@ -1,0 +1,107 @@
+name: Build Nuvio Sift IPA
+
+# Builds an unsigned Nuvio Sift .ipa on every push to cmp-rewrite (or from the Actions tab),
+# publishes it as a release, and keeps a SideStore / AltStore source pointing at the newest build.
+on:
+  push:
+    branches: [cmp-rewrite]
+    paths-ignore: ['**.md', 'docs/**', 'Docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sift-ios-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      GRADLE_OPTS: -Dfile.encoding=UTF-8
+      IOS_CONFIGURATION: Release
+      KOTLIN_DAEMON_JVMARGS: -Xmx2048M
+      NUVIO_GRADLE_JVMARGS: -Xmx4608M -Dfile.encoding=UTF-8 -XX:MaxMetaspaceSize=768M
+      NUVIO_KOTLIN_NATIVE_JVMARGS: -Xmx4608M
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Pick the newest Xcode
+        run: |
+          xcode="$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          echo "Using ${xcode}"
+          echo "DEVELOPER_DIR=${xcode}/Contents/Developer" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Cache Kotlin Native
+        uses: actions/cache@v5
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: konan-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Verify Apple toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Prepare iOS dependencies
+        run: ./scripts/prepare-ios-dependencies.sh
+
+      - name: Build unsigned IPA
+        run: ./scripts/build-ios-ipa.sh
+
+      - name: Publish release and SideStore source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ipa="$(find build/ios-ipa -maxdepth 1 -name '*.ipa' -print -quit)"
+          cp "$ipa" nuvio-sift.ipa
+          size=$(stat -f%z nuvio-sift.ipa)
+          tag="ios-sift-${{ github.run_number }}"
+          version="$(sed -n 's/^MARKETING_VERSION=//p' iosApp/Configuration/Version.xcconfig)"
+          bundle="$(sed -n 's/^PRODUCT_BUNDLE_IDENTIFIER=//p' iosApp/Configuration/Config.xcconfig)"
+          date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          url="https://github.com/${{ github.repository }}/releases/download/${tag}/nuvio-sift.ipa"
+          # SideStore / AltStore source: always at releases/latest/download/sidestore.json
+          cat > sidestore.json <<JSON
+          {
+            "name": "Nuvio Sift",
+            "identifier": "community.sift.nuvio.source",
+            "sourceURL": "https://github.com/${{ github.repository }}/releases/latest/download/sidestore.json",
+            "iconURL": "https://raw.githubusercontent.com/ZEKEyo/NuvioTV-Sift/dev/assets/brand/nuvio-sift.png",
+            "website": "https://sift-nuvio.vercel.app",
+            "apps": [{
+              "name": "Nuvio Sift",
+              "bundleIdentifier": "${bundle}",
+              "developerName": "Sift (unofficial Nuvio fork)",
+              "subtitle": "Nuvio with a family filter and dubtitles",
+              "localizedDescription": "Unofficial fork of Nuvio for iPhone and iPad with Sift's family filter. Not made or supported by the Nuvio team.",
+              "iconURL": "https://raw.githubusercontent.com/ZEKEyo/NuvioTV-Sift/dev/assets/brand/nuvio-sift.png",
+              "versions": [{
+                "version": "${version}",
+                "buildVersion": "${{ github.run_number }}",
+                "date": "${date}",
+                "downloadURL": "${url}",
+                "size": ${size},
+                "minOSVersion": "16.1"
+              }]
+            }]
+          }
+          JSON
+          python3 -m json.tool sidestore.json > /dev/null
+          gh release create "$tag" nuvio-sift.ipa sidestore.json \
+            --target "$GITHUB_SHA" --latest \
+            --title "Nuvio Sift for iPhone, build ${{ github.run_number }}" \
+            --notes "$(git log -1 --pretty=%B)"
+          # keep only the 5 newest builds
+          gh release list --limit 100 --json tagName --jq '.[].tagName' | grep '^ios-sift-' | tail -n +6 | \
+            xargs -r -I{} gh release delete {} --cleanup-tag -y
