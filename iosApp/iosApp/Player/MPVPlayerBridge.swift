@@ -184,6 +184,9 @@ final class MPVPlayerBridgeImpl: NSObject, NuvioPlayerBridge {
     func setSubtitleTextHandler(handler: SubtitleTextHandler?) {
         ensurePlayerViewController().subtitleTextHandler = handler
     }
+    func setSiftCensorSubtitles(enabled: Bool) {
+        ensurePlayerViewController().setSiftCensorSubtitles(enabled)
+    }
 
     func applySubtitleStyle(
         textColor: String,
@@ -295,6 +298,7 @@ final class MPVPlayerViewController: UIViewController {
     private var metalLayer = MetalLayer()
     var subtitleTextHandler: SubtitleTextHandler?
     private var usesStyledSubtitles = false
+    private var siftCensorSubtitles = false
     private var styledSubtitleVisible = false
     private var lastSubtitleText = ""
     private var currentCustomizeAss = false
@@ -925,14 +929,15 @@ final class MPVPlayerViewController: UIViewController {
         }
         command("sub-add", args: args, checkForErrors: false)
 
-        let earlierCopyPrefix = (path as NSString).deletingLastPathComponent + "/autosync_"
+        let earlierAutoSyncPrefix = (path as NSString).deletingLastPathComponent + "/autosync_"
+        let earlierSiftPrefix = (path as NSString).deletingLastPathComponent + "/sift_"
         let updatedCount = getInt("track-list/count")
         for i in stride(from: updatedCount - 1, through: 0, by: -1) {
             guard (getString("track-list/\(i)/type") ?? "") == "sub",
                   getFlag("track-list/\(i)/external"),
                   let filename = getString("track-list/\(i)/external-filename"),
                   filename != path,
-                  filename == replacedUrl || filename.hasPrefix(earlierCopyPrefix) else { continue }
+                  filename == replacedUrl || filename.hasPrefix(earlierAutoSyncPrefix) || filename.hasPrefix(earlierSiftPrefix) else { continue }
             let id = getInt("track-list/\(i)/id")
             command("sub-remove", args: ["\(id)"], checkForErrors: false)
         }
@@ -1035,6 +1040,19 @@ final class MPVPlayerViewController: UIViewController {
         updateStyledSubtitle()
     }
 
+    func setSiftCensorSubtitles(_ enabled: Bool) {
+        let apply = {
+            guard self.siftCensorSubtitles != enabled else { return }
+            self.siftCensorSubtitles = enabled
+            self.updateStyledSubtitle()
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
+    }
+
     private func updateStyledSubtitle() {
         guard mpv != nil else { return }
         let codec = getString("current-tracks/sub/codec") ?? ""
@@ -1067,7 +1085,10 @@ final class MPVPlayerViewController: UIViewController {
             }
             appliedAssBold = assBold
         }
-        let styled = usesStyledSubtitles && SubtitleRendering.shared.supportsTextOverlay(codec: codec)
+        let supportsOverlay = siftCensorSubtitles
+            ? SubtitleRendering.shared.supportsCensoredTextOverlay(codec: codec)
+            : SubtitleRendering.shared.supportsTextOverlay(codec: codec)
+        let styled = (usesStyledSubtitles || siftCensorSubtitles) && supportsOverlay
         if styled != styledSubtitleVisible {
             setStringProperty("sub-visibility", styled ? "no" : "yes")
             styledSubtitleVisible = styled

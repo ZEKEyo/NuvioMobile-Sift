@@ -76,6 +76,7 @@ interface NuvioPlayerBridge {
     fun clearExternalSubtitleAndSelect(trackId: Int)
     fun setSubtitleDelayMs(delayMs: Int)
     fun setSubtitleTextHandler(handler: SubtitleTextHandler?)
+    fun setSiftCensorSubtitles(enabled: Boolean)
     fun applySubtitleStyle(
         textColor: String,
         backgroundColor: String,

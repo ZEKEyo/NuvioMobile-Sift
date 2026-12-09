@@ -28,12 +28,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.autosync.AutoSyncMpvCoordinator
 import com.nuvio.app.features.autosync.AutoSyncMpvEngineController
+import com.nuvio.app.features.autosync.AutomaticSubtitleSync
 import com.nuvio.app.features.audiosync.createIosAudioSyncFallback
 import com.nuvio.app.features.autosync.IosAutoSyncMpvPlatform
+import com.nuvio.app.features.sift.SiftPreferencesRepository
+import com.nuvio.app.features.sift.SiftSubtitleCensor
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.useContents
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import nuvio.composeapp.generated.resources.Res
@@ -73,10 +79,16 @@ actual fun PlatformPlayerSurface(
     val latestOnError = rememberUpdatedState(onError)
     val density = LocalDensity.current
     PlayerSettingsRepository.ensureLoaded()
+    SiftPreferencesRepository.ensureLoaded()
     val playerSettings by PlayerSettingsRepository.uiState.collectAsStateWithLifecycle()
+    val removeProfanity by SiftPreferencesRepository.removeProfanity.collectAsStateWithLifecycle()
     val latestPlayerSettings = rememberUpdatedState(playerSettings)
+    val latestRemoveProfanity = rememberUpdatedState(removeProfanity)
+    val latestExternalSubtitles = rememberUpdatedState(externalSubtitles)
+    val coroutineScope = rememberCoroutineScope()
     var subtitleText by remember(sourceUrl) { mutableStateOf("") }
     var subtitleStyle by remember { mutableStateOf(SubtitleStyleState.DEFAULT) }
+    val siftSubtitleJobHolder = remember(sourceUrl) { arrayOfNulls<Job>(1) }
 
     val bridge = remember {
         NuvioPlayerBridgeFactory.create()
@@ -222,6 +234,8 @@ actual fun PlatformPlayerSurface(
                 mpvChapters { name -> bridge.getProperty(name).ifBlank { null } }
 
             override fun selectSubtitleTrack(index: Int) {
+                siftSubtitleJobHolder[0]?.cancel()
+                siftSubtitleJobHolder[0] = null
                 if (index < 0) {
                     bridge.selectSubtitleTrack(-1) // disable
                 } else {
@@ -250,14 +264,61 @@ actual fun PlatformPlayerSurface(
 
             override fun setSubtitleUri(url: String) {
                 Logger.d(TAG) { "setSubtitleUri: $url" }
+                siftSubtitleJobHolder[0]?.cancel()
+                siftSubtitleJobHolder[0] = null
                 bridge.setSubtitleUrl(url)
+                if (
+                    latestRemoveProfanity.value &&
+                    (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true))
+                ) {
+                    val subtitleMeta = latestExternalSubtitles.value.firstOrNull { it.url == url }
+                    val headers = subtitleMeta?.headers.orEmpty()
+                    val languageHint = subtitleMeta?.language?.takeIf { it.isNotBlank() }
+                        ?: latestPlayerSettings.value.preferredSubtitleLanguage
+                    siftSubtitleJobHolder[0] = coroutineScope.launch {
+                        try {
+                            val body = AutomaticSubtitleSync.downloadSubtitleBody(
+                                url = url,
+                                headers = headers,
+                                languageHint = languageHint,
+                            )
+                            val censored = SiftSubtitleCensor.censorFile(
+                                content = body,
+                                matcher = SiftPreferencesRepository.matcher(),
+                            )
+                            val extension = when {
+                                censored.trimStart().startsWith("WEBVTT") -> "vtt"
+                                censored.contains("[Events]", ignoreCase = true) -> "ass"
+                                else -> "srt"
+                            }
+                            val prefix = "sift_${url.hashCode().toUInt().toString(16)}_"
+                            val fileName = "$prefix${censored.hashCode().toUInt().toString(16)}.$extension"
+                            val path = IosAutoSyncMpvPlatform.writeSubtitleFile(
+                                fileName = fileName,
+                                stalePrefix = prefix,
+                                content = censored,
+                            )
+                            if (path != null && isActive) {
+                                bridge.replaceExternalSubtitle(url, path)
+                            }
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (error: Exception) {
+                            Logger.w(TAG, error) { "Failed to pre-censor addon subtitle; falling back to live overlay" }
+                        }
+                    }
+                }
             }
 
             override fun clearExternalSubtitle() {
+                siftSubtitleJobHolder[0]?.cancel()
+                siftSubtitleJobHolder[0] = null
                 bridge.clearExternalSubtitle()
             }
 
             override fun clearExternalSubtitleAndSelect(trackIndex: Int) {
+                siftSubtitleJobHolder[0]?.cancel()
+                siftSubtitleJobHolder[0] = null
                 val trackId = if (trackIndex < 0) {
                     -1
                 } else {
@@ -311,8 +372,6 @@ actual fun PlatformPlayerSurface(
     }
 
     // AutoSync: the original subtitle shows right away and a confident result replaces it.
-    val coroutineScope = rememberCoroutineScope()
-    val latestExternalSubtitles = rememberUpdatedState(externalSubtitles)
     val sanitizedSourceHeaders = remember(sourceHeaders) { sanitizePlaybackHeaders(sourceHeaders) }
     val autoSyncCoordinator = remember(sourceUrl, sanitizedSourceHeaders, coroutineScope) {
         val subtitleHeaders: (String) -> Map<String, String> = { subtitleUrl ->
@@ -344,7 +403,15 @@ actual fun PlatformPlayerSurface(
     }
     val autoSyncController = remember(controller, autoSyncCoordinator) {
         object :
-            AutoSyncMpvEngineController(controller, autoSyncCoordinator, bridge::replaceExternalSubtitle),
+            AutoSyncMpvEngineController(
+                base = controller,
+                coordinator = autoSyncCoordinator,
+                replaceExternalSubtitle = { replacedUrl, path ->
+                    siftSubtitleJobHolder[0]?.cancel()
+                    siftSubtitleJobHolder[0] = null
+                    bridge.replaceExternalSubtitle(replacedUrl, path)
+                },
+            ),
             PlayerSystemControlSource by controller {}
     }
 
@@ -389,6 +456,10 @@ actual fun PlatformPlayerSurface(
         bridge.applyIosVideoOutputSettings(playerSettings)
     }
 
+    LaunchedEffect(bridge, removeProfanity) {
+        bridge.setSiftCensorSubtitles(removeProfanity)
+    }
+
     // Polling for snapshots
     LaunchedEffect(bridge) {
         var lastReportedError: String? = null
@@ -417,6 +488,8 @@ actual fun PlatformPlayerSurface(
     DisposableEffect(bridge) {
         bridge.setSubtitleTextHandler { subtitleText = it }
         onDispose {
+            siftSubtitleJobHolder[0]?.cancel()
+            siftSubtitleJobHolder[0] = null
             bridge.setSubtitleTextHandler(null)
             bridge.destroy()
         }
@@ -447,7 +520,17 @@ actual fun PlatformPlayerSurface(
             },
             interactive = false,
         )
-        val subtitleCues = remember(subtitleText) { parseMpvSubtitleText(subtitleText) }
+        val subtitleCues = remember(subtitleText, removeProfanity) {
+            val displayText = if (removeProfanity && subtitleText.isNotEmpty()) {
+                SiftSubtitleCensor.censorLinePreservingTags(
+                    subtitleText,
+                    SiftPreferencesRepository.matcher(),
+                )
+            } else {
+                subtitleText
+            }
+            parseMpvSubtitleText(displayText)
+        }
         StyledSubtitleOverlay(subtitleCues, subtitleStyle)
         
         if (useNativeController) {

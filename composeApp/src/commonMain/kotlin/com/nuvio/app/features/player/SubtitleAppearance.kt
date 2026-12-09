@@ -105,6 +105,10 @@ object SubtitleRendering {
     fun supportsTextOverlay(codec: String): Boolean = codec.lowercase() in setOf(
         "subrip", "srt", "webvtt", "text", "mov_text", "microdvd", "mpl2", "subviewer", "subviewer1", "sami", "realtext",
     )
+
+    /** Text codecs that can be routed through the Compose overlay for Sift censoring (includes ASS/SSA). */
+    fun supportsCensoredTextOverlay(codec: String): Boolean =
+        supportsTextOverlay(codec) || isAss(codec)
 }
 
 internal val SubtitleStyleState.assScale: Double

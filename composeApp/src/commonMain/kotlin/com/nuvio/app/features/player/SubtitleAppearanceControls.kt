@@ -154,7 +154,7 @@ private fun SubtitleValueControl(
 }
 
 @Composable
-private fun SubtitleToggleControl(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+internal fun SubtitleToggleControl(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     val tokens = MaterialTheme.nuvio
     SubtitleStyleSection(title) {
         Box(

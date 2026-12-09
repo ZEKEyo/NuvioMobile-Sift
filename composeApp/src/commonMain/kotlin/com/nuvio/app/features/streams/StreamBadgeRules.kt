@@ -187,7 +187,41 @@ internal object StreamBadgeRulesParser {
 }
 
 object StreamBadgeMatcher {
-    private val WHITESPACE_PATTERN = Regex("\\s+")
+    private fun collapseWhitespace(value: String): String {
+        var needsCollapse = false
+        var prevSpace = false
+        for (i in value.indices) {
+            val c = value[i]
+            if (c == ' ') {
+                if (prevSpace) {
+                    needsCollapse = true
+                    break
+                }
+                prevSpace = true
+            } else if (c.isWhitespace()) {
+                needsCollapse = true
+                break
+            } else {
+                prevSpace = false
+            }
+        }
+        if (!needsCollapse) return value
+        val sb = StringBuilder(value.length)
+        var inSpace = false
+        for (i in value.indices) {
+            val c = value[i]
+            if (c.isWhitespace()) {
+                if (!inSpace) {
+                    sb.append(' ')
+                    inSpace = true
+                }
+            } else {
+                sb.append(c)
+                inSpace = false
+            }
+        }
+        return sb.toString()
+    }
 
     fun compile(rules: StreamBadgeRules): List<CompiledStreamBadgeFilter> {
         if (!rules.hasImport) return emptyList()
@@ -196,7 +230,7 @@ object StreamBadgeMatcher {
                 if (!filter.isEnabled || filter.name.isBlank() || filter.pattern.isBlank()) {
                     return@mapNotNull null
                 }
-                val regex = runCatching { Regex(filter.pattern) }.getOrNull() ?: return@mapNotNull null
+                val regex = StreamRegex.compileOrNull(filter.pattern) ?: return@mapNotNull null
                 CompiledStreamBadgeFilter(
                     name = filter.name,
                     badge = StreamBadge(
@@ -223,13 +257,19 @@ object StreamBadgeMatcher {
 
     fun matchedBadges(stream: StreamItem, filters: List<CompiledStreamBadgeFilter>): List<StreamBadge> {
         if (filters.isEmpty()) return emptyList()
-        return matchedBadges(badgeMatchCandidates(stream), filters)
+        return matchedNormalizedBadges(badgeMatchCandidates(stream), filters)
     }
 
     fun matchedBadges(candidates: List<String>, filters: List<CompiledStreamBadgeFilter>): List<StreamBadge> {
         if (filters.isEmpty() || candidates.isEmpty()) return emptyList()
+        return matchedNormalizedBadges(candidates.map(::collapseWhitespace), filters)
+    }
 
-        val normalized = candidates.map { it.replace(WHITESPACE_PATTERN, " ") }
+    private fun matchedNormalizedBadges(
+        normalized: List<String>,
+        filters: List<CompiledStreamBadgeFilter>,
+    ): List<StreamBadge> {
+        if (filters.isEmpty() || normalized.isEmpty()) return emptyList()
         val matched = linkedMapOf<String, StreamBadge>()
         filters.forEach { filter ->
             if (normalized.any { candidate -> filter.regex.containsMatchIn(candidate) }) {
@@ -250,8 +290,8 @@ object StreamBadgeMatcher {
         filters: List<CompiledStreamBadgeFilter>
     ): List<StreamBadge> {
         if (filters.isEmpty()) return emptyList()
-        val playback = playbackCandidate?.replace(WHITESPACE_PATTERN, " ")
-        val meta = metaCandidates.map { it.replace(WHITESPACE_PATTERN, " ") }
+        val playback = playbackCandidate?.let(::collapseWhitespace)
+        val meta = metaCandidates.map(::collapseWhitespace)
         val playbackHits = filters.map { playback != null && it.regex.containsMatchIn(playback) }
         val coveredGroups = filters.filterIndexed { i, f -> playbackHits[i] && f.groupId.isNotBlank() }
             .mapTo(hashSetOf()) { it.groupId }
@@ -295,7 +335,7 @@ object StreamBadgeMatcher {
             stream.sourceName,
             stream.addonName,
         )
-            .map { it.replace(WHITESPACE_PATTERN, " ").trim() }
+            .map { collapseWhitespace(it).trim() }
             .filter { it.isNotBlank() }
             .distinct()
 
@@ -310,7 +350,7 @@ object StreamBadgeMatcher {
 data class CompiledStreamBadgeFilter(
     val name: String,
     val badge: StreamBadge,
-    val regex: Regex,
+    val regex: StreamRegex,
     val groupId: String = "",
 )
 

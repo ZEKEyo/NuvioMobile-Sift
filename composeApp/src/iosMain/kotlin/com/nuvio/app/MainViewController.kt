@@ -9,6 +9,7 @@ import com.nuvio.app.core.ui.LocalVerticalBarPadding
 import com.nuvio.app.core.ui.LocalVerticalBarWidth
 import com.nuvio.app.core.ui.NativeProfileSwitcherController
 import com.nuvio.app.features.autosync.AutoSyncPreferencesIos
+import com.nuvio.app.features.sift.SiftPreferencesIos
 import com.nuvio.app.navigation.AppRoute
 import com.nuvio.app.navigation.LibraryToolbarItem
 import com.nuvio.app.navigation.LocalLibraryToolbarItem
@@ -118,6 +119,7 @@ private fun nuvioComposeViewController(
     content: @androidx.compose.runtime.Composable () -> Unit,
 ): UIViewController {
     AutoSyncPreferencesIos.initialize()
+    SiftPreferencesIos.initialize()
     return ComposeUIViewController(
         configure = { onFocusBehavior = OnFocusBehavior.DoNothing },
         content = {

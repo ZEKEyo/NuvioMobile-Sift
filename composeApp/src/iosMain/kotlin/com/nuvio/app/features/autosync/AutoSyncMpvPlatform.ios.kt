@@ -1,5 +1,7 @@
 package com.nuvio.app.features.autosync
 
+import com.nuvio.app.features.sift.SiftPreferencesRepository
+import com.nuvio.app.features.sift.SiftSubtitleCensor
 import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +32,13 @@ internal object IosAutoSyncMpvPlatform : AutoSyncMpvPlatform {
                 ?.filterIsInstance<String>()
                 ?.filter { it.startsWith(stalePrefix) && it != fileName }
                 ?.forEach { fileManager.removeItemAtPath("$directory/$it", null) }
-            val written = NSString.create(string = content).writeToFile(path, true, NSUTF8StringEncoding, null)
+            SiftPreferencesRepository.ensureLoaded()
+            val finalContent = if (SiftPreferencesRepository.removeProfanity.value) {
+                SiftSubtitleCensor.censorFile(content, SiftPreferencesRepository.matcher())
+            } else {
+                content
+            }
+            val written = NSString.create(string = finalContent).writeToFile(path, true, NSUTF8StringEncoding, null)
             if (written) path else null
         }
 }
