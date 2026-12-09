@@ -81,7 +81,7 @@ jobs:
           size=$(stat -f%z nuvio-sift.ipa)
           tag="ios-sift-${{ github.run_number }}"
           version="$(sed -n 's/^MARKETING_VERSION=//p' iosApp/Configuration/Version.xcconfig)"
-          bundle="$(sed -n 's/^PRODUCT_BUNDLE_IDENTIFIER=//p' iosApp/Configuration/Config.xcconfig)"
+          bundle="$(sed -n 's/^PRODUCT_BUNDLE_IDENTIFIER=//p' iosApp/Configuration/Config.xcconfig | sed 's/$(TEAM_ID)//')"
           date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           url="https://github.com/${{ github.repository }}/releases/download/${tag}/nuvio-sift.ipa"
           # SideStore / AltStore source: always at releases/latest/download/sidestore.json
