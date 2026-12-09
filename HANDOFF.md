@@ -38,10 +38,10 @@ All three are on Android TV. **The iPhone app has none of them yet.** It is plai
 - **Xcode 26.6 lacked the iOS 27 APIs this code uses.** That is why the workflow uses the `xcode-27` runner.
 
 ## Current state (2026-12-09)
-- **`ios-sift-5` is building/latest on `cmp-rewrite`** (pushed with `HANDOFF.md` up to date; nothing unpushed).
+- **`ios-sift-6` is building/latest on `cmp-rewrite`** (pushed with `HANDOFF.md` up to date; nothing unpushed; `ios-sift-5` failed on a single missing Kotlin/Native import `platform.Foundation.firstMatchInString`, fixed here).
   - SideStore source: https://github.com/ZEKEyo/NuvioMobile-Sift/releases/latest/download/sidestore.json
   - Direct latest IPA URL: https://github.com/ZEKEyo/NuvioMobile-Sift/releases/latest/download/nuvio-sift.ipa
-- **Included in `ios-sift-5`:**
+- **Included in `ios-sift-6`:**
   - **Stream crash fix:** `StreamRegex` (`commonMain` / `androidMain` / `iosMain`) uses native `NSRegularExpression` (ICU) on iOS for `StreamBadgeRules`, `StreamAutoPlaySelector`, and `StreamAutoPlayPolicy` to prevent Kotlin/Native recursive regex stack overflows; `StreamBadgeMatcher` also uses fast-path zero-regex whitespace normalization.
   - **iPhone Sift step 1 (profanity censoring):**
     - Ported `ProfanityMatcher` (linear O(n) scanner), `CleanCue`, `SiftSubtitleCensor`, and `SiftPreferencesRepository` into `commonMain/features/sift/`, with per-profile persistence (`SiftPreferencesIos` / `SiftPreferencesAndroid`).
@@ -49,10 +49,10 @@ All three are on Android TV. **The iPhone app has none of them yet.** It is plai
     - Wired iOS subtitle censoring in `PlayerEngine.ios.kt`, `MPVPlayerBridge.swift`, and `AutoSyncMpvPlatform.ios.kt`: addon subtitles are pre-censored and fed to mpv (and AutoSync retimed files are censored on write), and built-in/embedded tracks (including ASS/SSA) plus live overlay lines are censored line by line with zero uncensored flash.
   - **Bundle ID fix:** `iosApp/iosApp.xcodeproj/project.pbxproj` target `PRODUCT_BUNDLE_IDENTIFIER` values updated to `com.nuvio.app.sift$(TEAM_ID)` (and `.DownloadsWidgetExtension`).
   - **Faster iOS CI builds:** `.github/workflows/sift-ios-build.yml` now caches SwiftPM `SourcePackages` / `SwiftPMModuleCache.noindex` and `../nuvio-engine` + `../nuvio-usenet-engine`.
-- **Waiting for owner's test on `ios-sift-5`:** stream list opens without crashing, video plays smoothly, and Remove Profanity censors addon + embedded subtitles.
+- **Waiting for owner's test on `ios-sift-6`:** stream list opens without crashing, video plays smoothly, and Remove Profanity censors addon + embedded subtitles.
 
 ## Next priorities, in order
-1. **Verify `ios-sift-5` playback and subtitle censoring** (fix any issues found).
+1. **Verify `ios-sift-6` playback and subtitle censoring** (fix any issues found).
 2. **Muting (iPhone Sift step 2):** whole-line mute first, then word-exact using the iOS speech model in `features/audiosync`.
 3. **Dubtitles and Last used (iPhone Sift step 3):** ported from NuvioTV-Sift (`dubtitle/`, `core/sift/`).
 4. **Deeper cleanup & optimization pass** across both `NuvioMobile-Sift` and `NuvioTV-Sift`.

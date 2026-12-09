@@ -5,6 +5,7 @@ import platform.Foundation.NSMakeRange
 import platform.Foundation.NSRegularExpression
 import platform.Foundation.NSRegularExpressionCaseInsensitive
 import platform.Foundation.NSRegularExpressionOptions
+import platform.Foundation.firstMatchInString
 
 @OptIn(ExperimentalForeignApi::class)
 actual class StreamRegex private constructor(
