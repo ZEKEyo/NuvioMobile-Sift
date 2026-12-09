@@ -187,6 +187,9 @@ final class MPVPlayerBridgeImpl: NSObject, NuvioPlayerBridge {
     func setSiftCensorSubtitles(enabled: Bool) {
         ensurePlayerViewController().setSiftCensorSubtitles(enabled)
     }
+    func setSiftMuted(muted: Bool) {
+        playerVC?.setSiftMuted(muted)
+    }
 
     func applySubtitleStyle(
         textColor: String,
@@ -299,6 +302,8 @@ final class MPVPlayerViewController: UIViewController {
     var subtitleTextHandler: SubtitleTextHandler?
     private var usesStyledSubtitles = false
     private var siftCensorSubtitles = false
+    private var userMuted = false
+    private var siftMuted = false
     private var styledSubtitleVisible = false
     private var lastSubtitleText = ""
     private var currentCustomizeAss = false
@@ -848,8 +853,27 @@ final class MPVPlayerViewController: UIViewController {
     }
 
     func setMuted(_ muted: Bool) {
+        userMuted = muted
+        applyMute()
+    }
+
+    /// Sift's whole-line mute. Combined with the user's mute: Sift never unmutes what the user muted.
+    func setSiftMuted(_ muted: Bool) {
+        let apply = {
+            guard self.siftMuted != muted else { return }
+            self.siftMuted = muted
+            self.applyMute()
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
+    }
+
+    private func applyMute() {
         guard mpv != nil else { return }
-        setFlag("mute", muted)
+        setFlag("mute", userMuted || siftMuted)
     }
 
     func setResize(_ mode: Int) {

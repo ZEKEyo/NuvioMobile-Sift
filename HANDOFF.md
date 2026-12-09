@@ -38,7 +38,7 @@ All three are on Android TV. **The iPhone app has none of them yet.** It is plai
 - **Xcode 26.6 lacked the iOS 27 APIs this code uses.** That is why the workflow uses the `xcode-27` runner.
 
 ## Current state (2026-12-09)
-- **`ios-sift-6` is building/latest on `cmp-rewrite`** (pushed with `HANDOFF.md` up to date; nothing unpushed; `ios-sift-5` failed on a single missing Kotlin/Native import `platform.Foundation.firstMatchInString`, fixed here).
+- **`ios-sift-6` is the latest release.** The owner tested it 2026-12-09: playback works. Some instability while browsing settings went away after the owner disabled their plugins globally.
   - SideStore source: https://github.com/ZEKEyo/NuvioMobile-Sift/releases/latest/download/sidestore.json
   - Direct latest IPA URL: https://github.com/ZEKEyo/NuvioMobile-Sift/releases/latest/download/nuvio-sift.ipa
 - **Included in `ios-sift-6`:**
@@ -49,11 +49,20 @@ All three are on Android TV. **The iPhone app has none of them yet.** It is plai
     - Wired iOS subtitle censoring in `PlayerEngine.ios.kt`, `MPVPlayerBridge.swift`, and `AutoSyncMpvPlatform.ios.kt`: addon subtitles are pre-censored and fed to mpv (and AutoSync retimed files are censored on write), and built-in/embedded tracks (including ASS/SSA) plus live overlay lines are censored line by line with zero uncensored flash.
   - **Bundle ID fix:** `iosApp/iosApp.xcodeproj/project.pbxproj` target `PRODUCT_BUNDLE_IDENTIFIER` values updated to `com.nuvio.app.sift$(TEAM_ID)` (and `.DownloadsWidgetExtension`).
   - **Faster iOS CI builds:** `.github/workflows/sift-ios-build.yml` now caches SwiftPM `SourcePackages` / `SwiftPMModuleCache.noindex` and `../nuvio-engine` + `../nuvio-usenet-engine`.
-- **Waiting for owner's test on `ios-sift-6`:** stream list opens without crashing, video plays smoothly, and Remove Profanity censors addon + embedded subtitles.
+- **Batched locally, NOT pushed yet: iPhone Sift step 2a, whole-line muting**
+  - `SiftMute.kt` (commonMain) decides per subtitle line. It strips ASS tags `{...}`, HTML tags `<...>` and the line breaks `\N` / `\n` / `\h` before matching. Already-censored lines (`****`, `f**k`) count as swears, so pre-censored addon subtitles still mute. Tests are in `commonTest/.../SiftMuteTest.kt`.
+  - **New setting:** "Mute Swears (Nuvio Sift)", on by default. It is in Settings → Playback → Subtitles and in the in-player subtitle panel. It only works while Remove Profanity is on.
+  - `SiftPreferencesRepository` now uses generic key-based `load`/`save` (`sift_clean_swears`, `sift_mute_swears`). It is persisted by `SiftPreferencesIos` / `SiftPreferencesAndroid`.
+  - **iOS wiring:**
+    - `PlayerEngine.ios.kt` calls `bridge.setSiftMuted(...)` whenever the on-screen line (`subtitleText`) changes.
+    - `NuvioPlayerBridge.setSiftMuted` leads to `MPVPlayerViewController.setSiftMuted`, which sets mpv `mute = userMuted || siftMuted`. That way Sift never unmutes something the user muted.
+  - **Limits:**
+    - It needs a text subtitle selected and visible. Bitmap subtitles (PGS) can't be read.
+    - Muting starts when the line appears, not exactly on the word. Word-exact muting is step 2b.
 
 ## Next priorities, in order
-1. **Verify `ios-sift-6` playback and subtitle censoring** (fix any issues found).
-2. **Muting (iPhone Sift step 2):** whole-line mute first, then word-exact using the iOS speech model in `features/audiosync`.
+1. **Push step 2a (whole-line mute)** when the owner says "push". It builds as `ios-sift-7`; then test that swears go silent and that the user's own mute still works.
+2. **Muting step 2b:** word-exact muting with the iOS speech model in `features/audiosync`, and muting even when subtitles are hidden.
 3. **Dubtitles and Last used (iPhone Sift step 3):** ported from NuvioTV-Sift (`dubtitle/`, `core/sift/`).
 4. **Deeper cleanup & optimization pass** across both `NuvioMobile-Sift` and `NuvioTV-Sift`.
 5. **Optional:** mirror iPhone releases to NuvioTV-Sift's releases page. This needs a PAT secret from the owner.

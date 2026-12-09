@@ -15,6 +15,7 @@ internal fun SiftPlaybackSettingsRows(
         SiftPreferencesRepository.ensureLoaded()
         SiftPreferencesRepository.removeProfanity
     }.collectAsStateWithLifecycle()
+    val muteSwears by SiftPreferencesRepository.muteSwears.collectAsStateWithLifecycle()
 
     SettingsSwitchRow(
         title = "Remove Profanity (Nuvio Sift)",
@@ -23,5 +24,14 @@ internal fun SiftPlaybackSettingsRows(
         enabled = enabled,
         isTablet = isTablet,
         onCheckedChange = SiftPreferencesRepository::setRemoveProfanity,
+    )
+    SettingsSwitchRow(
+        title = "Mute Swears (Nuvio Sift)",
+        description = "Mutes the audio while a subtitle line with a swear is on screen. " +
+            "Needs Remove Profanity and a text subtitle turned on.",
+        checked = muteSwears,
+        enabled = enabled && removeProfanity,
+        isTablet = isTablet,
+        onCheckedChange = SiftPreferencesRepository::setMuteSwears,
     )
 }

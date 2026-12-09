@@ -12,34 +12,48 @@ import kotlinx.coroutines.flow.asStateFlow
  * so Sift settings stay decoupled from upstream Nuvio's PlayerSettingsStorage schema.
  */
 object SiftPreferencesRepository {
+    const val REMOVE_PROFANITY_KEY = "sift_clean_swears"
+    const val MUTE_SWEARS_KEY = "sift_mute_swears"
+
     private val _removeProfanity = MutableStateFlow(false)
     val removeProfanity: StateFlow<Boolean> = _removeProfanity.asStateFlow()
 
+    // On by default: muting only happens while Remove Profanity is on.
+    private val _muteSwears = MutableStateFlow(true)
+
+    /** Mutes the audio while a subtitle line with a swear is on screen. Needs [removeProfanity]. */
+    val muteSwears: StateFlow<Boolean> = _muteSwears.asStateFlow()
+
     private var loadedProfileId: Int? = null
-    private var loadRemoveProfanity: (() -> Boolean?)? = null
-    private var saveRemoveProfanity: ((Boolean) -> Unit)? = null
+    private var load: ((key: String) -> Boolean?)? = null
+    private var save: ((key: String, value: Boolean) -> Unit)? = null
 
     fun installPersistence(
-        loadRemoveProfanity: () -> Boolean?,
-        saveRemoveProfanity: (Boolean) -> Unit,
+        load: (key: String) -> Boolean?,
+        save: (key: String, value: Boolean) -> Unit,
     ) {
-        this.loadRemoveProfanity = loadRemoveProfanity
-        this.saveRemoveProfanity = saveRemoveProfanity
+        this.load = load
+        this.save = save
         loadedProfileId = null
     }
 
     fun ensureLoaded() {
         val profileId = ProfileRepository.activeProfileId
         if (loadedProfileId == profileId) return
-        _removeProfanity.value = loadRemoveProfanity?.invoke() ?: false
+        _removeProfanity.value = load?.invoke(REMOVE_PROFANITY_KEY) ?: false
+        _muteSwears.value = load?.invoke(MUTE_SWEARS_KEY) ?: true
         loadedProfileId = profileId
     }
 
-    fun setRemoveProfanity(enabled: Boolean) {
+    fun setRemoveProfanity(enabled: Boolean) = update(_removeProfanity, REMOVE_PROFANITY_KEY, enabled)
+
+    fun setMuteSwears(enabled: Boolean) = update(_muteSwears, MUTE_SWEARS_KEY, enabled)
+
+    private fun update(state: MutableStateFlow<Boolean>, key: String, enabled: Boolean) {
         ensureLoaded()
-        if (_removeProfanity.value == enabled) return
-        _removeProfanity.value = enabled
-        saveRemoveProfanity?.invoke(enabled)
+        if (state.value == enabled) return
+        state.value = enabled
+        save?.invoke(key, enabled)
     }
 
     fun matcher(): ProfanityMatcher = ProfanityMatcher.standard()

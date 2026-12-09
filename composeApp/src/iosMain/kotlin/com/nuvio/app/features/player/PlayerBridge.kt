@@ -77,6 +77,8 @@ interface NuvioPlayerBridge {
     fun setSubtitleDelayMs(delayMs: Int)
     fun setSubtitleTextHandler(handler: SubtitleTextHandler?)
     fun setSiftCensorSubtitles(enabled: Boolean)
+    /** Sift's own mute, kept apart from the user's mute so neither undoes the other. */
+    fun setSiftMuted(muted: Boolean)
     fun applySubtitleStyle(
         textColor: String,
         backgroundColor: String,

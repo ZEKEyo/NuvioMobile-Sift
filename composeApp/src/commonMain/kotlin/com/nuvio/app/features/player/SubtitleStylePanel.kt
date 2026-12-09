@@ -97,6 +97,14 @@ fun SubtitleStylePanel(
             checked = removeProfanity,
             onCheckedChange = SiftPreferencesRepository::setRemoveProfanity,
         )
+        if (removeProfanity) {
+            val muteSwears by SiftPreferencesRepository.muteSwears.collectAsStateWithLifecycle()
+            SubtitleToggleControl(
+                title = "Mute Swears (Nuvio Sift)",
+                checked = muteSwears,
+                onCheckedChange = SiftPreferencesRepository::setMuteSwears,
+            )
+        }
 
         SubtitleStyleSection(title = stringResource(Res.string.compose_player_subtitle_delay)) {
             SubtitleStyleStepper(

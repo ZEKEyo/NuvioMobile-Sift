@@ -31,6 +31,7 @@ import com.nuvio.app.features.autosync.AutoSyncMpvEngineController
 import com.nuvio.app.features.autosync.AutomaticSubtitleSync
 import com.nuvio.app.features.audiosync.createIosAudioSyncFallback
 import com.nuvio.app.features.autosync.IosAutoSyncMpvPlatform
+import com.nuvio.app.features.sift.SiftMute
 import com.nuvio.app.features.sift.SiftPreferencesRepository
 import com.nuvio.app.features.sift.SiftSubtitleCensor
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -82,6 +83,7 @@ actual fun PlatformPlayerSurface(
     SiftPreferencesRepository.ensureLoaded()
     val playerSettings by PlayerSettingsRepository.uiState.collectAsStateWithLifecycle()
     val removeProfanity by SiftPreferencesRepository.removeProfanity.collectAsStateWithLifecycle()
+    val muteSwears by SiftPreferencesRepository.muteSwears.collectAsStateWithLifecycle()
     val latestPlayerSettings = rememberUpdatedState(playerSettings)
     val latestRemoveProfanity = rememberUpdatedState(removeProfanity)
     val latestExternalSubtitles = rememberUpdatedState(externalSubtitles)
@@ -458,6 +460,14 @@ actual fun PlatformPlayerSurface(
 
     LaunchedEffect(bridge, removeProfanity) {
         bridge.setSiftCensorSubtitles(removeProfanity)
+    }
+
+    // Sift whole-line mute: silent while the line on screen has a swear, back on when it changes.
+    LaunchedEffect(bridge, subtitleText, removeProfanity, muteSwears) {
+        bridge.setSiftMuted(
+            removeProfanity && muteSwears &&
+                SiftMute.shouldMute(subtitleText, SiftPreferencesRepository.matcher()),
+        )
     }
 
     // Polling for snapshots
