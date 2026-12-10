@@ -18,6 +18,7 @@ concurrency:
 jobs:
   build:
     # GitHub's Xcode 27 image: the app uses iOS 27 APIs that Xcode 26 doesn't have.
+    # (Retry #1: re-queued after xcode-27 runner pool timeout)
     runs-on: xcode-27
     timeout-minutes: 120
     env:
