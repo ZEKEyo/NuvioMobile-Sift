@@ -12,7 +12,7 @@ An unofficial Nuvio fork with three flagship features:
 2. **Dubtitles.** Matches English subtitles to the English dub audio.
 3. **Scene skipping.** Planned.
 
-All three are on Android TV (with Scene skipping planned). **The iPhone app now has full feature parity with Android TV batched locally for `ios-sift-8`** (profanity censoring, word-exact muting, dubtitles, anime dub source ordering, Last used memory, and full Sift settings).
+All three are on Android TV (with Scene skipping planned). **The iPhone app now has full feature parity with Android TV live in `ios-sift-9`** (profanity censoring, word-exact muting, dubtitles, anime dub source ordering, Last used memory, and full Sift settings).
 
 ## Working rules (from the owner)
 - **Batch, then push.** Keep fixes batched and push only when the owner says "push".
@@ -38,15 +38,15 @@ All three are on Android TV (with Scene skipping planned). **The iPhone app now 
 - **Xcode 26.6 lacked the iOS 27 APIs this code uses.** That is why the workflow uses the `xcode-27` runner.
 
 ## Current state (2026-12-10)
-- **`ios-sift-7` is the latest release** (built & verified on iPhone 17 Pro in LiveContainer: playback, profanity censoring, and whole-line swear muting all work cleanly).
+- **`ios-sift-9` is the latest live release** (built green on `cmp-rewrite` at commit `8235bab3`, run `48477130661`, ready for iPhone testing).
   - SideStore source: https://github.com/ZEKEyo/NuvioMobile-Sift/releases/latest/download/sidestore.json
   - Direct latest IPA URL: https://github.com/ZEKEyo/NuvioMobile-Sift/releases/latest/download/nuvio-sift.ipa
-- **Included in `ios-sift-6` and `ios-sift-7`:**
+- **Included in `ios-sift-6` and `ios-sift-7` (verified on iPhone 17 Pro):**
   - **Stream crash fix:** `StreamRegex` (`commonMain` / `androidMain` / `iosMain`) uses native `NSRegularExpression` (ICU) on iOS to prevent Kotlin/Native recursive regex stack overflows; `StreamBadgeMatcher` uses zero-regex whitespace normalization.
   - **Step 1 (profanity censoring):** `ProfanityMatcher`, `CleanCue`, `SiftSubtitleCensor`, `SiftPreferencesRepository` + `SiftPreferencesIos`/`Android`, pre-censored addon subtitles, and line-by-line censored built-in tracks (including ASS/SSA).
   - **Step 2a (whole-line swear muting):** `SiftMute.kt`, `Mute Swears (Nuvio Sift)` toggle, and separate `userMuted || siftMuted` muting in `MPVPlayerBridge.swift`.
   - **Bundle ID & CI caching:** target `PRODUCT_BUNDLE_IDENTIFIER` set to `com.nuvio.app.sift$(TEAM_ID)` and SwiftPM + native dep caching added to `.github/workflows/sift-ios-build.yml`.
-- **Batched locally, NOT pushed yet (ready for `ios-sift-8` when the owner says "push"):**
+- **Newly shipped in `ios-sift-9` (full TV parity):**
   - **Step 2b (word-exact swear muting & precision iOS muter):**
     - Ported `SiftEngine`, `MuteSchedule` (lock-free binary search), `WordLocator`, `HeardWord`, `SpeechBursts`, `EdgeSnapper`, `SiftWordTiming`, and `SiftAudioListener` into pure KMP `commonMain/features/sift/`.
     - Reuses Nuvio's existing iOS FFmpeg spot decoder (`AudioSyncNativeBridge.swift`), Silero VAD (`SileroVadBundle`), and shared on-device sherpa-onnx speech model (`IosSharedRecognizer` / `IosAsrModel`). Supports guided mode (only decodes coalesced windows around upcoming swears), listen-to-everything mode (works with subtitles off), noisy-scene whole-line safety, and optional Head Start pause on seek.
@@ -64,10 +64,9 @@ All three are on Android TV (with Scene skipping planned). **The iPhone app now 
   - **Verification:** `SiftEngineTest`, `DubtitleScorerTest`, `LastUsedAndEpisodeMatcherTest`, `SiftMuteTest`, `ProfanityMatcherTest`, and `StreamBadge*` all compiled and passed locally via `.\gradlew.bat :composeApp:testAndroidHostTest`. All modified `iosMain` and Swift files audited line-by-line (iOS Kotlin/Native compilation runs on GitHub Actions `xcode-27`).
 
 ## Next priorities, in order
-1. **Push batched parity work** when the owner says `"push"` -> builds `ios-sift-8`.
-2. **Test `ios-sift-8` on iPhone:** download the English speech model in Settings → Playback → Subtitles, tap **Use recommended settings (Nuvio Sift)**, and test word-exact muting, dubtitles, anime dub ordering, and Last used.
-3. **Deeper cleanup & optimization pass** across both `NuvioMobile-Sift` and `NuvioTV-Sift`.
-4. **Optional:** mirror iPhone releases to NuvioTV-Sift's releases page (needs a PAT secret from the owner).
+1. **Test `ios-sift-9` on iPhone:** download the English speech model in Settings → Playback → Subtitles, tap **Use recommended settings (Nuvio Sift)**, and test word-exact muting, dubtitles, anime dub ordering, and Last used.
+2. **Deeper cleanup & optimization pass** across both `NuvioMobile-Sift` and `NuvioTV-Sift`.
+3. **Optional:** mirror iPhone releases to NuvioTV-Sift's releases page (needs a PAT secret from the owner).
 
 ## Paused
 - **Apple TV (tvOS).** The owner has no Apple TV to test on.
