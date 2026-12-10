@@ -12,7 +12,7 @@ An unofficial Nuvio fork with three flagship features:
 2. **Dubtitles.** Matches English subtitles to the English dub audio.
 3. **Scene skipping.** Planned.
 
-All three are on Android TV (with Scene skipping planned). **The iPhone app now has full feature parity with Android TV live in `ios-sift-10`** (profanity censoring, word-exact muting, dubtitles with corner meter, anime dub & quality ordering, Last used badge & memory, in-app diagnostics, Sift version stamp, and full Sift settings).
+All three are on Android TV (with Scene skipping planned). **The iPhone app now has full feature parity with Android TV live in `ios-sift-12`** (profanity censoring, word-exact muting, dubtitles with corner meter, anime dub & quality ordering, Last used badge & memory, in-app diagnostics, Sift version stamp, and full Sift settings).
 
 ## Working rules (from the owner)
 - **Batch, then push.** Keep fixes batched and push only when the owner says "push".
@@ -38,10 +38,11 @@ All three are on Android TV (with Scene skipping planned). **The iPhone app now 
 - **Xcode 26.6 lacked the iOS 27 APIs this code uses.** That is why the workflow uses the `xcode-27` runner.
 
 ## Current state (2026-12-10)
-- **`ios-sift-10` is the latest live release** (commit `3fb34b19`, run `48490424261`).
+- **`ios-sift-12` is the latest live release** (published 2026-12-10 11:30 UTC; run #12 `48528090107`, attempt 2, built from `033dd27b`, which carries feature commit `84577f41`). It has no code changes beyond what is listed below as "Pushed for `ios-sift-11`". There is no `ios-sift-11` release: run #11 never got a Mac runner.
+  - **CI note:** the `xcode-27` hosted Mac pool often times out with "job was not acquired by Runner" (zero steps run). Re-run the existing run with `gh api -X POST repos/ZEKEyo/NuvioMobile-Sift/actions/runs/<id>/rerun` instead of pushing empty re-queue commits. The only other Xcode 27 label, `xcode-27-xlarge`, is paid.
   - SideStore source: https://github.com/ZEKEyo/NuvioMobile-Sift/releases/latest/download/sidestore.json
   - Direct latest IPA URL: https://github.com/ZEKEyo/NuvioMobile-Sift/releases/latest/download/nuvio-sift.ipa
-- **Pushed for `ios-sift-11` (building on GitHub Actions):**
+- **Shipped in `ios-sift-12` (pushed as "ios-sift-11"):**
   - **Fixed iOS `"stream cannot seek"` + ISO-639 `"en"`/`"eng"` mismatch (`AudioSyncNativeBridge.swift`):** temporarily re-enables non-audio streams during `av_seek_frame` (fixes Matroska/MKV seek failure caused by `AVDISCARD_ALL`), adds multi-strategy seek fallback + HTTP reconnect flags + early-seek fast-skip up to 3 min + exact FFmpeg diagnostic reasons, and normalizes ISO-639-1/ISO-639-2 codes (`eng`→`en`, `jpn`→`ja`, etc.) so Dual Audio MKVs pick the English track instead of Japanese. Unlocks both Dubtitles AND word-exact muting on all non-Sift subtitle addons!
   - **Fixed profanity mute onset latency (`MPVPlayerBridge.swift`, `SiftEngine.kt`, `SiftPreferencesRepository.kt`):** compensates for `ao=audiounit` + `audio-buffer` + live `AVAudioSession.outputLatency` (adapts automatically to iPhone speakers & AirPods), raises default un-snapped lead pad to 120 ms (matching TV) and `EXACT_PAD_US` to 25 ms so the start of profanity doesn't slip through.
   - **Anime classifier + Anime-only Dubtitles + "Disable profanity filter for anime" (`SiftContentClassifier.kt`, `SiftDubtitleCoordinator.kt`, `PlayerEngine.ios.kt`, `PlayerRuntimeAutoSync.kt`):** skips dubtitle hunting and the corner `DubtitleMeter` on live-action movies (like *Wolf of Wall Street*), clears the meter cleanly if audio is unreadable (never stuck at 6%), and adds **"Disable profanity filter for anime"** (turns off profanity censoring/muting on anime while keeping AudioSync & Dubtitles running).
@@ -98,7 +99,7 @@ All three are on Android TV (with Scene skipping planned). **The iPhone app now 
   - **Verification:** All new & existing unit tests pass via `.\gradlew.bat :composeApp:testAndroidHostTest`, and `git diff composeApp/src/iosMain/ iosApp/` audited line-by-line with zero new C/Swift interop symbols.
 
 ## Next priorities, in order
-1. **Test `ios-sift-10` on iPhone 17 Pro:** check About screen version stamp (`build 10 · 3fb34b1`), verify Dubtitles corner meter & `%` badges, green `LAST USED` badge, anime foreign-dub sinking & quality ordering, and sharper word-exact muting (use **Copy Sift diagnostics** if anything needs tuning).
+1. **Test `ios-sift-12` on iPhone 17 Pro:** check About screen version stamp (`build 12`), verify Dubtitles corner meter & `%` badges, green `LAST USED` badge, anime foreign-dub sinking & quality ordering, and sharper word-exact muting (use **Copy Sift diagnostics** if anything needs tuning).
 2. **Deeper cleanup & optimization pass** across both `NuvioMobile-Sift` and `NuvioTV-Sift`.
 3. **Optional:** mirror iPhone releases to NuvioTV-Sift's releases page (needs a PAT secret from the owner).
 
