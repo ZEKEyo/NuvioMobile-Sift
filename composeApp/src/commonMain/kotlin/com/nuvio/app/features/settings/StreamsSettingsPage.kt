@@ -16,9 +16,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.core.ui.DialogButton
 import com.nuvio.app.core.ui.DialogButtons
 import com.nuvio.app.core.ui.DialogButtonStyle
@@ -540,6 +545,7 @@ private fun BadgeUrlRow(
     onDelete: () -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
+    val clipboard = LocalClipboardManager.current
     val containerColor = if (import.isActive) {
         tokens.colors.overlaySelected
     } else {
@@ -568,14 +574,15 @@ private fun BadgeUrlRow(
                         enabled = enabled,
                     )
                 }
-                Text(
-                    text = import.sourceUrl,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = tokens.colors.textPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+                SelectionContainer(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = import.sourceUrl,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.colors.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -612,6 +619,18 @@ private fun BadgeUrlRow(
                 }
                 IconButton(
                     enabled = enabled,
+                    onClick = {
+                        clipboard.setText(AnnotatedString(import.sourceUrl))
+                        NuvioToastController.show("Badge URL copied")
+                    },
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy badge URL",
+                    )
+                }
+                IconButton(
+                    enabled = enabled,
                     onClick = onDelete,
                 ) {
                     Icon(
@@ -631,6 +650,7 @@ private fun BadgePreviewDialog(
     onDismiss: () -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
+    val clipboard = LocalClipboardManager.current
     val sections = badgePreviewSections(import)
     val badgeCount = sections.sumOf { it.filters.size }
 
@@ -638,13 +658,32 @@ private fun BadgePreviewDialog(
         onDismissRequest = onDismiss,
         title = stringResource(Res.string.settings_fusion_badge_preview_title),
     ) {
-        Text(
-            text = import.sourceUrl,
-            style = MaterialTheme.typography.bodyMedium,
-            color = tokens.colors.textSecondary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(tokens.spacing.controlGap),
+        ) {
+            SelectionContainer(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = import.sourceUrl,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tokens.colors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(
+                onClick = {
+                    clipboard.setText(AnnotatedString(import.sourceUrl))
+                    NuvioToastController.show("Badge URL copied")
+                },
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ContentCopy,
+                    contentDescription = "Copy badge URL",
+                )
+            }
+        }
         Text(
             text = stringResource(Res.string.settings_fusion_badge_preview_count, badgeCount),
             style = MaterialTheme.typography.bodySmall,

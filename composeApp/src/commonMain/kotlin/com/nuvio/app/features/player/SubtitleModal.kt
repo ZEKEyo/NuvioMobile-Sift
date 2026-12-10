@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -109,14 +110,38 @@ fun SubtitleModal(
         preferredSubtitleTargets(preferredSubtitleLanguage, secondaryPreferredSubtitleLanguage)
     }
     val filtersToPreferredLanguages = subtitleStyle.showOnlyPreferredLanguages && preferredLanguages.isNotEmpty()
+    val dubtitleScores by DubtitleStatus.scores.collectAsStateWithLifecycle()
+    val dubtitleProgress by DubtitleStatus.progress.collectAsStateWithLifecycle()
+    val siftSettings by SiftPreferencesRepository.settings.collectAsStateWithLifecycle()
+    val siftLastUsedEnabled = siftSettings.lastUsed
+    val profanityFilterActive = siftSettings.effectiveRemoveProfanity(DubtitleStatus.isAnimeContent)
+    val perAddonLimit = siftSettings.subtitlesPerAddon
+    val showPresumedIncorrect = siftSettings.showPresumedIncorrectSubtitles
+    val activeShowTitle = DubtitleStatus.showTitle
+    val activeSeason = DubtitleStatus.season
+    val activeEpisode = DubtitleStatus.episode
     val subtitleStructureKey = subtitleTracksStructureKey(subtitleTracks)
     val addonStructureKey = addonSubtitlesStructureKey(addonSubtitles)
+    val alwaysShownUrls = remember(dubtitleScores, effectiveSelectedAddonSubtitle) {
+        buildSet {
+            dubtitleScores.forEach { (url, score) ->
+                if (score.percent >= DubtitleStatus.DUBTITLE_PERCENT) add(url)
+            }
+            effectiveSelectedAddonSubtitle?.url?.let { add(it) }
+        }
+    }
     val languageItems = remember(
         subtitleStructureKey,
         addonStructureKey,
         preferredLanguages,
         filtersToPreferredLanguages,
         playbackLanguageKey,
+        perAddonLimit,
+        alwaysShownUrls,
+        showPresumedIncorrect,
+        activeShowTitle,
+        activeSeason,
+        activeEpisode,
     ) {
         buildSubtitleLanguageItems(
             subtitleTracks = subtitleTracks,
@@ -124,6 +149,12 @@ fun SubtitleModal(
             preferredLanguages = preferredLanguages,
             showOnlyPreferredLanguages = filtersToPreferredLanguages,
             selectedLanguageKey = playbackLanguageKey,
+            perAddonLimit = perAddonLimit,
+            alwaysShownUrls = alwaysShownUrls,
+            filterIncorrect = !showPresumedIncorrect,
+            showTitle = activeShowTitle,
+            season = activeSeason,
+            episode = activeEpisode,
         )
     }
     var activeLanguageKey by remember(visible) {
@@ -134,9 +165,7 @@ fun SubtitleModal(
         )
     }
     var pendingOptionId by remember(visible) { mutableStateOf<String?>(playbackOptionId) }
-    val dubtitleScores by DubtitleStatus.scores.collectAsStateWithLifecycle()
-    val dubtitleProgress by DubtitleStatus.progress.collectAsStateWithLifecycle()
-    val siftLastUsedEnabled by SiftPreferencesRepository.lastUsed.collectAsStateWithLifecycle()
+    val selectedOptionId = pendingOptionId ?: playbackOptionId
     val lastUsedSubtitle = remember(visible, siftLastUsedEnabled, SiftLastUsed.currentShowKey) {
         if (siftLastUsedEnabled) SiftLastUsed.subtitle(SiftLastUsed.currentShowKey) else null
     }
@@ -154,23 +183,88 @@ fun SubtitleModal(
             ?.takeIf { it.second >= LastUsedMatcher.SAME }
             ?.first
     }
-    val options = remember(rawOptions, dubtitleScores, lastUsedOptionId) {
-        if (dubtitleScores.isEmpty() && lastUsedOptionId == null) {
-            rawOptions
-        } else {
-            rawOptions.sortedWith(
-                compareByDescending<SubtitleSelectionOption> { it.id == lastUsedOptionId }
-                    .thenByDescending { opt ->
-                        when (opt) {
-                            is SubtitleSelectionOption.Addon -> dubtitleScores[opt.subtitle.url]?.percent ?: -1
-                            is SubtitleSelectionOption.BuiltIn -> DubtitleStatus.embeddedKey(opt.track.id)?.let { dubtitleScores[it]?.percent } ?: -1
-                        }
-                    },
-            )
+    val bestDubtitleKey = remember(dubtitleScores) { DubtitleStatus.bestDubtitleUrl(dubtitleScores) }
+    val (options, hiddenIncorrectCount) = remember(
+        rawOptions,
+        dubtitleScores,
+        bestDubtitleKey,
+        lastUsedOptionId,
+        profanityFilterActive,
+        perAddonLimit,
+        showPresumedIncorrect,
+        selectedOptionId,
+        activeShowTitle,
+        activeSeason,
+        activeEpisode,
+    ) {
+        fun dubPercentOf(opt: SubtitleSelectionOption): Int = when (opt) {
+            is SubtitleSelectionOption.Addon -> dubtitleScores[opt.subtitle.url]?.percent ?: -1
+            is SubtitleSelectionOption.BuiltIn -> DubtitleStatus.embeddedKey(opt.track.id)?.let { dubtitleScores[it]?.percent } ?: -1
         }
+        fun isBestDub(opt: SubtitleSelectionOption): Boolean = when (opt) {
+            is SubtitleSelectionOption.Addon -> bestDubtitleKey != null && opt.subtitle.url == bestDubtitleKey
+            is SubtitleSelectionOption.BuiltIn -> bestDubtitleKey != null && DubtitleStatus.embeddedKey(opt.track.id) == bestDubtitleKey
+        }
+        fun isSiftOpt(opt: SubtitleSelectionOption): Boolean =
+            opt is SubtitleSelectionOption.Addon && opt.subtitle.isSiftSubtitle()
+
+        var incorrectCount = 0
+        val episodeFiltered = rawOptions.filter { opt ->
+            if (opt !is SubtitleSelectionOption.Addon) return@filter true
+            val isPinned = opt.id == selectedOptionId ||
+                opt.id == lastUsedOptionId ||
+                dubPercentOf(opt) >= DubtitleStatus.DUBTITLE_PERCENT ||
+                opt.subtitle.isSiftSubtitle()
+            val incorrect = !isPinned && opt.subtitle.isPresumedIncorrectEpisode(
+                showTitle = activeShowTitle,
+                season = activeSeason,
+                episode = activeEpisode,
+            )
+            if (incorrect) incorrectCount++
+            showPresumedIncorrect || !incorrect
+        }
+
+        val sorted = episodeFiltered.sortedWith(
+            compareBy<SubtitleSelectionOption>(
+                { opt ->
+                    when {
+                        opt.id == lastUsedOptionId -> 0
+                        profanityFilterActive && isSiftOpt(opt) -> 1
+                        isBestDub(opt) -> 2
+                        dubPercentOf(opt) >= DubtitleStatus.DUBTITLE_PERCENT -> 3
+                        opt is SubtitleSelectionOption.BuiltIn -> 4
+                        else -> 5
+                    }
+                },
+                { opt -> -dubPercentOf(opt) },
+            ),
+        )
+
+        val capped = if (perAddonLimit <= 0) {
+            sorted
+        } else {
+            val seenByAddon = mutableMapOf<String, Int>()
+            sorted.filter { opt ->
+                if (opt !is SubtitleSelectionOption.Addon) return@filter true
+                val isPinned = opt.id == selectedOptionId ||
+                    opt.id == lastUsedOptionId ||
+                    opt.subtitle.isSiftSubtitle() ||
+                    dubPercentOf(opt) >= DubtitleStatus.DUBTITLE_PERCENT
+                if (isPinned) return@filter true
+                val addonKey = opt.subtitle.addonName ?: ""
+                val count = seenByAddon[addonKey] ?: 0
+                if (count < perAddonLimit) {
+                    seenByAddon[addonKey] = count + 1
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        capped to incorrectCount
     }
+    val totalRawCount = rawOptions.size
     val keyedOptions = remember(options) { options.withDuplicateSafeLazyKeys { it.id } }
-    val selectedOptionId = pendingOptionId ?: playbackOptionId
     val languageListState = rememberLazyListState()
     val optionsListState = rememberLazyListState()
     val styleVisible = activeLanguageKey != SubtitleOffLanguageKey &&
@@ -263,7 +357,11 @@ fun SubtitleModal(
                     }
 
                     SubtitleRail(
-                        title = stringResource(Res.string.compose_player_subtitles),
+                        title = if (activeLanguageKey != SubtitleOffLanguageKey && totalRawCount > 0) {
+                            "${stringResource(Res.string.compose_player_subtitles)} (${options.size}/$totalRawCount)"
+                        } else {
+                            stringResource(Res.string.compose_player_subtitles)
+                        },
                         width = 300.dp,
                     ) {
                         dubtitleProgress?.let { progressLine ->
@@ -275,6 +373,32 @@ fun SubtitleModal(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(bottom = 2.dp),
                             )
+                        }
+                        if (hiddenIncorrectCount > 0) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.White.copy(alpha = 0.08f))
+                                    .clickableIncludingFlingStop {
+                                        SiftPreferencesRepository.setShowPresumedIncorrectSubtitles(!showPresumedIncorrect)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = if (showPresumedIncorrect) {
+                                        "Hide presumed incorrect ($hiddenIncorrectCount)"
+                                    } else {
+                                        "Show presumed incorrect ($hiddenIncorrectCount)"
+                                    },
+                                    color = MaterialTheme.nuvio.colors.textMuted,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE),
+                                )
+                            }
                         }
                         when {
                             options.isEmpty() -> {
@@ -317,10 +441,16 @@ fun SubtitleModal(
                                             is SubtitleSelectionOption.BuiltIn ->
                                                 DubtitleStatus.embeddedKey(option.track.id)?.let { dubtitleScores[it] }
                                         }
+                                        val isBestDubtitle = when (option) {
+                                            is SubtitleSelectionOption.Addon -> bestDubtitleKey != null && option.subtitle.url == bestDubtitleKey
+                                            is SubtitleSelectionOption.BuiltIn ->
+                                                bestDubtitleKey != null && DubtitleStatus.embeddedKey(option.track.id) == bestDubtitleKey
+                                        }
                                         SubtitleOptionRow(
                                             option = option,
                                             selected = option.id == selectedOptionId,
                                             dubtitleScore = dubtitleScore,
+                                            isBestDubtitle = isBestDubtitle,
                                             isLastUsed = option.id == lastUsedOptionId,
                                             onClick = {
                                                 pendingOptionId = option.id
@@ -450,7 +580,7 @@ private fun SubtitleLanguageRow(
         )
         if (item.count > 0) {
             Text(
-                text = item.count.toString(),
+                text = if (item.shown < item.count) "${item.shown}/${item.count}" else item.count.toString(),
                 modifier = Modifier
                     .padding(start = 6.dp)
                     .clip(RoundedCornerShape(999.dp))
@@ -471,6 +601,7 @@ private fun SubtitleOptionRow(
     option: SubtitleSelectionOption,
     selected: Boolean,
     dubtitleScore: DubtitleScorer.Score? = null,
+    isBestDubtitle: Boolean = false,
     isLastUsed: Boolean = false,
     onClick: () -> Unit,
 ) {
@@ -534,17 +665,29 @@ private fun SubtitleOptionRow(
                         selected = selected,
                     )
                 }
-                dubtitleScore?.let { score ->
-                    val isDubtitle = score.percent >= DubtitleStatus.DUBTITLE_PERCENT
-                    SubtitleSiftBadgeChip(
-                        label = if (isDubtitle) "Dubtitle ${score.percent}%" else "Match ${score.percent}%",
-                        highlight = isDubtitle,
-                        selected = selected,
-                    )
-                }
                 (option as? SubtitleSelectionOption.Addon)?.let {
                     AutoSyncedChip(it.subtitle.url, selected) // AutoSync hook
                 }
+            }
+            dubtitleScore?.let { score ->
+                val isDubtitle = score.percent >= DubtitleStatus.DUBTITLE_PERCENT
+                Text(
+                    text = buildString {
+                        if (isBestDubtitle) append("★ ")
+                        append(if (isDubtitle) "Dubtitle" else "Match")
+                        append(": ${score.percent}%")
+                        if (isBestDubtitle) append(" · best match")
+                    },
+                    color = when {
+                        selected -> tokens.colors.onAccent
+                        isBestDubtitle -> Color(0xFF5BE38A)
+                        isDubtitle -> Color(0xFFA7E8BD)
+                        else -> tokens.colors.textMuted
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE),
+                )
             }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -552,11 +695,12 @@ private fun SubtitleOptionRow(
             ) {
                 Text(
                     text = title,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .basicMarquee(iterations = Int.MAX_VALUE),
                     color = if (selected) tokens.colors.onAccent else Color.White,
                     style = MaterialTheme.typography.bodyLarge,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    maxLines = 1,
                 )
                 formatBadge?.let {
                     SubtitleFormatChip(label = it.label, selected = selected)

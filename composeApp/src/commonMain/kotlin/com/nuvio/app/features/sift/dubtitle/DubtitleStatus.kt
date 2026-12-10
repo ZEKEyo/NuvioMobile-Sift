@@ -51,7 +51,12 @@ object DubtitleStatus {
 
     /** The playing file's name and episode number, to try subtitles made for it first. */
     @Volatile var sourceName: String? = null
+    @Volatile var showTitle: String? = null
+    @Volatile var season: Int? = null
     @Volatile var episode: Int? = null
+    @Volatile var contentType: String? = null
+    @Volatile var parentMetaId: String? = null
+    @Volatile var isAnimeContent: Boolean = false
 
     /** Stable key of the current episode/movie for [DubtitleMemory] persistence. */
     @Volatile var currentContentKey: String? = null

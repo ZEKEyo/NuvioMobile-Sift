@@ -14,18 +14,41 @@ data class SiftSettingsSnapshot(
     val expectSwears: Boolean = true,
     val noisySceneWholeLine: Boolean = true,
     val headStart: Boolean = false,
+    val disableProfanityForAnime: Boolean = false,
     val dubtitles: Boolean = true,
+    val dubtitlesAnimeOnly: Boolean = true,
     val dubtitleAutoSwitch: Boolean = true,
     val preferDubSources: Boolean = true,
     val lastUsed: Boolean = true,
+    val subtitlesPerAddon: Int = 3,
+    val showPresumedIncorrectSubtitles: Boolean = false,
+    val parallelConnectionsEnabled: Boolean = false,
+    val parallelConnectionCount: Int = 4,
+    val parallelChunkSizeKb: Int = 4096,
+    val mpvCacheEnabled: Boolean = true,
+    val mpvDemuxerMaxBytesMb: Int = 150,
+    val mpvDemuxerMaxBackBytesMb: Int = 50,
+    val mpvReadaheadSecs: Int = 60,
 ) {
-    fun applyTo(engine: SiftEngine, modelReady: Boolean) {
-        val activeListen = removeProfanity && muteSwears && listenToAudio && modelReady
+    /** True when profanity censoring should be active for the current item. */
+    fun effectiveRemoveProfanity(isAnime: Boolean): Boolean =
+        removeProfanity && !(disableProfanityForAnime && isAnime)
+
+    /** True when profanity muting should be active for the current item. */
+    fun effectiveMuteProfanity(isAnime: Boolean): Boolean =
+        effectiveRemoveProfanity(isAnime) && muteSwears
+
+    /** True when Dubtitle matching should run for the current item. */
+    fun effectiveDubtitles(isAnime: Boolean): Boolean =
+        dubtitles && (!dubtitlesAnimeOnly || isAnime)
+
+    fun applyTo(engine: SiftEngine, modelReady: Boolean, isAnime: Boolean = false) {
+        val activeListen = effectiveMuteProfanity(isAnime) && listenToAudio && modelReady
         engine.setOptions(
             matcher = SiftPreferencesRepository.matcher(),
             listening = activeListen,
             listenAll = activeListen && listenToEverything,
-            padMs = 85L,
+            padMs = 120L,
         )
         engine.setNoisySafe(noisySceneWholeLine)
     }
@@ -45,10 +68,24 @@ object SiftPreferencesRepository {
     const val EXPECT_SWEARS_KEY = "sift_expect_swears"
     const val NOISY_WHOLE_LINE_KEY = "sift_noisy_whole_line"
     const val HEAD_START_KEY = "sift_head_start"
+    const val DISABLE_PROFANITY_FOR_ANIME_KEY = "sift_disable_profanity_anime"
     const val DUBTITLES_KEY = "sift_dubtitles"
+    const val DUBTITLES_ANIME_ONLY_KEY = "sift_dubtitles_anime_only"
     const val DUBTITLE_AUTO_SWITCH_KEY = "sift_dubtitle_auto_switch"
     const val PREFER_DUB_SOURCES_KEY = "sift_prefer_dub_sources"
     const val LAST_USED_KEY = "sift_last_used"
+    const val SUBTITLES_PER_ADDON_KEY = "sift_subtitles_per_addon"
+    const val SHOW_PRESUMED_INCORRECT_SUBS_KEY = "sift_show_presumed_incorrect_subs"
+    const val PARALLEL_CONNECTIONS_ENABLED_KEY = "sift_parallel_connections_enabled"
+    const val PARALLEL_CONNECTION_COUNT_KEY = "sift_parallel_connection_count"
+    const val PARALLEL_CHUNK_SIZE_KB_KEY = "sift_parallel_chunk_size_kb"
+    const val MPV_CACHE_ENABLED_KEY = "sift_mpv_cache_enabled"
+    const val MPV_DEMUXER_MAX_BYTES_MB_KEY = "sift_mpv_demuxer_max_bytes_mb"
+    const val MPV_DEMUXER_MAX_BACK_BYTES_MB_KEY = "sift_mpv_demuxer_max_back_bytes_mb"
+    const val MPV_READAHEAD_SECS_KEY = "sift_mpv_readahead_secs"
+
+    val SUBTITLES_PER_ADDON_OPTIONS = listOf(1, 2, 3, 5, 10, 0)
+    val PARALLEL_CHUNK_SIZE_KB_OPTIONS = listOf(512, 1024, 2048, 4096, 8192, 16384)
 
     private val _removeProfanity = MutableStateFlow(false)
     val removeProfanity: StateFlow<Boolean> = _removeProfanity.asStateFlow()
@@ -72,8 +109,14 @@ object SiftPreferencesRepository {
     private val _headStart = MutableStateFlow(false)
     val headStart: StateFlow<Boolean> = _headStart.asStateFlow()
 
+    private val _disableProfanityForAnime = MutableStateFlow(false)
+    val disableProfanityForAnime: StateFlow<Boolean> = _disableProfanityForAnime.asStateFlow()
+
     private val _dubtitles = MutableStateFlow(true)
     val dubtitles: StateFlow<Boolean> = _dubtitles.asStateFlow()
+
+    private val _dubtitlesAnimeOnly = MutableStateFlow(true)
+    val dubtitlesAnimeOnly: StateFlow<Boolean> = _dubtitlesAnimeOnly.asStateFlow()
 
     private val _dubtitleAutoSwitch = MutableStateFlow(true)
     val dubtitleAutoSwitch: StateFlow<Boolean> = _dubtitleAutoSwitch.asStateFlow()
@@ -83,6 +126,33 @@ object SiftPreferencesRepository {
 
     private val _lastUsed = MutableStateFlow(true)
     val lastUsed: StateFlow<Boolean> = _lastUsed.asStateFlow()
+
+    private val _subtitlesPerAddon = MutableStateFlow(3)
+    val subtitlesPerAddon: StateFlow<Int> = _subtitlesPerAddon.asStateFlow()
+
+    private val _showPresumedIncorrectSubtitles = MutableStateFlow(false)
+    val showPresumedIncorrectSubtitles: StateFlow<Boolean> = _showPresumedIncorrectSubtitles.asStateFlow()
+
+    private val _parallelConnectionsEnabled = MutableStateFlow(false)
+    val parallelConnectionsEnabled: StateFlow<Boolean> = _parallelConnectionsEnabled.asStateFlow()
+
+    private val _parallelConnectionCount = MutableStateFlow(4)
+    val parallelConnectionCount: StateFlow<Int> = _parallelConnectionCount.asStateFlow()
+
+    private val _parallelChunkSizeKb = MutableStateFlow(4096)
+    val parallelChunkSizeKb: StateFlow<Int> = _parallelChunkSizeKb.asStateFlow()
+
+    private val _mpvCacheEnabled = MutableStateFlow(true)
+    val mpvCacheEnabled: StateFlow<Boolean> = _mpvCacheEnabled.asStateFlow()
+
+    private val _mpvDemuxerMaxBytesMb = MutableStateFlow(150)
+    val mpvDemuxerMaxBytesMb: StateFlow<Int> = _mpvDemuxerMaxBytesMb.asStateFlow()
+
+    private val _mpvDemuxerMaxBackBytesMb = MutableStateFlow(50)
+    val mpvDemuxerMaxBackBytesMb: StateFlow<Int> = _mpvDemuxerMaxBackBytesMb.asStateFlow()
+
+    private val _mpvReadaheadSecs = MutableStateFlow(60)
+    val mpvReadaheadSecs: StateFlow<Int> = _mpvReadaheadSecs.asStateFlow()
 
     private val _settings = MutableStateFlow(SiftSettingsSnapshot())
     val settings: StateFlow<SiftSettingsSnapshot> = _settings.asStateFlow()
@@ -122,10 +192,21 @@ object SiftPreferencesRepository {
         _expectSwears.value = load?.invoke(EXPECT_SWEARS_KEY) ?: true
         _noisySceneWholeLine.value = load?.invoke(NOISY_WHOLE_LINE_KEY) ?: true
         _headStart.value = load?.invoke(HEAD_START_KEY) ?: false
+        _disableProfanityForAnime.value = load?.invoke(DISABLE_PROFANITY_FOR_ANIME_KEY) ?: false
         _dubtitles.value = load?.invoke(DUBTITLES_KEY) ?: true
+        _dubtitlesAnimeOnly.value = load?.invoke(DUBTITLES_ANIME_ONLY_KEY) ?: true
         _dubtitleAutoSwitch.value = load?.invoke(DUBTITLE_AUTO_SWITCH_KEY) ?: true
         _preferDubSources.value = load?.invoke(PREFER_DUB_SOURCES_KEY) ?: true
         _lastUsed.value = load?.invoke(LAST_USED_KEY) ?: true
+        _subtitlesPerAddon.value = loadString?.invoke(SUBTITLES_PER_ADDON_KEY)?.toIntOrNull()?.coerceIn(0, 50) ?: 3
+        _showPresumedIncorrectSubtitles.value = load?.invoke(SHOW_PRESUMED_INCORRECT_SUBS_KEY) ?: false
+        _parallelConnectionsEnabled.value = load?.invoke(PARALLEL_CONNECTIONS_ENABLED_KEY) ?: false
+        _parallelConnectionCount.value = loadString?.invoke(PARALLEL_CONNECTION_COUNT_KEY)?.toIntOrNull()?.coerceIn(2, 12) ?: 4
+        _parallelChunkSizeKb.value = loadString?.invoke(PARALLEL_CHUNK_SIZE_KB_KEY)?.toIntOrNull()?.coerceIn(512, 16384) ?: 4096
+        _mpvCacheEnabled.value = load?.invoke(MPV_CACHE_ENABLED_KEY) ?: true
+        _mpvDemuxerMaxBytesMb.value = loadString?.invoke(MPV_DEMUXER_MAX_BYTES_MB_KEY)?.toIntOrNull()?.coerceIn(32, 512) ?: 150
+        _mpvDemuxerMaxBackBytesMb.value = loadString?.invoke(MPV_DEMUXER_MAX_BACK_BYTES_MB_KEY)?.toIntOrNull()?.coerceIn(16, 256) ?: 50
+        _mpvReadaheadSecs.value = loadString?.invoke(MPV_READAHEAD_SECS_KEY)?.toIntOrNull()?.coerceIn(10, 300) ?: 60
         loadedProfileId = profileId
         publishSnapshot()
     }
@@ -137,10 +218,41 @@ object SiftPreferencesRepository {
     fun setExpectSwears(enabled: Boolean) = update(_expectSwears, EXPECT_SWEARS_KEY, enabled)
     fun setNoisySceneWholeLine(enabled: Boolean) = update(_noisySceneWholeLine, NOISY_WHOLE_LINE_KEY, enabled)
     fun setHeadStart(enabled: Boolean) = update(_headStart, HEAD_START_KEY, enabled)
+    fun setDisableProfanityForAnime(enabled: Boolean) = update(_disableProfanityForAnime, DISABLE_PROFANITY_FOR_ANIME_KEY, enabled)
     fun setDubtitles(enabled: Boolean) = update(_dubtitles, DUBTITLES_KEY, enabled)
+    fun setDubtitlesAnimeOnly(enabled: Boolean) = update(_dubtitlesAnimeOnly, DUBTITLES_ANIME_ONLY_KEY, enabled)
     fun setDubtitleAutoSwitch(enabled: Boolean) = update(_dubtitleAutoSwitch, DUBTITLE_AUTO_SWITCH_KEY, enabled)
     fun setPreferDubSources(enabled: Boolean) = update(_preferDubSources, PREFER_DUB_SOURCES_KEY, enabled)
     fun setLastUsed(enabled: Boolean) = update(_lastUsed, LAST_USED_KEY, enabled)
+    fun setShowPresumedIncorrectSubtitles(enabled: Boolean) = update(_showPresumedIncorrectSubtitles, SHOW_PRESUMED_INCORRECT_SUBS_KEY, enabled)
+    fun setParallelConnectionsEnabled(enabled: Boolean) = update(_parallelConnectionsEnabled, PARALLEL_CONNECTIONS_ENABLED_KEY, enabled)
+    fun setMpvCacheEnabled(enabled: Boolean) = update(_mpvCacheEnabled, MPV_CACHE_ENABLED_KEY, enabled)
+
+    fun setParallelConnectionCount(count: Int) = updateInt(_parallelConnectionCount, PARALLEL_CONNECTION_COUNT_KEY, count.coerceIn(2, 12))
+    fun setParallelChunkSizeKb(kb: Int) = updateInt(_parallelChunkSizeKb, PARALLEL_CHUNK_SIZE_KB_KEY, kb.coerceIn(512, 16384))
+    fun setMpvDemuxerMaxBytesMb(mb: Int) = updateInt(_mpvDemuxerMaxBytesMb, MPV_DEMUXER_MAX_BYTES_MB_KEY, mb.coerceIn(32, 512))
+    fun setMpvDemuxerMaxBackBytesMb(mb: Int) = updateInt(_mpvDemuxerMaxBackBytesMb, MPV_DEMUXER_MAX_BACK_BYTES_MB_KEY, mb.coerceIn(16, 256))
+    fun setMpvReadaheadSecs(secs: Int) = updateInt(_mpvReadaheadSecs, MPV_READAHEAD_SECS_KEY, secs.coerceIn(10, 300))
+
+    fun resetBufferAndNetworkDefaults() {
+        setMpvCacheEnabled(true)
+        setMpvDemuxerMaxBytesMb(150)
+        setMpvDemuxerMaxBackBytesMb(50)
+        setMpvReadaheadSecs(60)
+        setParallelConnectionsEnabled(false)
+        setParallelConnectionCount(4)
+        setParallelChunkSizeKb(4096)
+    }
+
+    fun setSubtitlesPerAddon(limit: Int) = updateInt(_subtitlesPerAddon, SUBTITLES_PER_ADDON_KEY, limit.coerceIn(0, 50))
+
+    private fun updateInt(state: MutableStateFlow<Int>, key: String, value: Int) {
+        ensureLoaded()
+        if (state.value == value) return
+        state.value = value
+        saveString?.invoke(key, value.toString())
+        publishSnapshot()
+    }
 
     fun applyRecommendedSettings() {
         setRemoveProfanity(true)
@@ -151,9 +263,12 @@ object SiftPreferencesRepository {
         setNoisySceneWholeLine(true)
         setHeadStart(false)
         setDubtitles(true)
+        setDubtitlesAnimeOnly(true)
         setDubtitleAutoSwitch(true)
         setPreferDubSources(true)
         setLastUsed(true)
+        setSubtitlesPerAddon(3)
+        setShowPresumedIncorrectSubtitles(false)
     }
 
     private fun update(state: MutableStateFlow<Boolean>, key: String, enabled: Boolean) {
@@ -173,10 +288,21 @@ object SiftPreferencesRepository {
             expectSwears = _expectSwears.value,
             noisySceneWholeLine = _noisySceneWholeLine.value,
             headStart = _headStart.value,
+            disableProfanityForAnime = _disableProfanityForAnime.value,
             dubtitles = _dubtitles.value,
+            dubtitlesAnimeOnly = _dubtitlesAnimeOnly.value,
             dubtitleAutoSwitch = _dubtitleAutoSwitch.value,
             preferDubSources = _preferDubSources.value,
             lastUsed = _lastUsed.value,
+            subtitlesPerAddon = _subtitlesPerAddon.value,
+            showPresumedIncorrectSubtitles = _showPresumedIncorrectSubtitles.value,
+            parallelConnectionsEnabled = _parallelConnectionsEnabled.value,
+            parallelConnectionCount = _parallelConnectionCount.value,
+            parallelChunkSizeKb = _parallelChunkSizeKb.value,
+            mpvCacheEnabled = _mpvCacheEnabled.value,
+            mpvDemuxerMaxBytesMb = _mpvDemuxerMaxBytesMb.value,
+            mpvDemuxerMaxBackBytesMb = _mpvDemuxerMaxBackBytesMb.value,
+            mpvReadaheadSecs = _mpvReadaheadSecs.value,
         )
     }
 

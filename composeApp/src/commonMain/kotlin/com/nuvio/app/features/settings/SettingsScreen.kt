@@ -119,7 +119,6 @@ private fun SettingsPage.isEnabledByPolicy(): Boolean =
         SettingsPage.PlaybackP2p -> P2pSettingsRepository.isVisible
         SettingsPage.Usenet, SettingsPage.UsenetSorting, SettingsPage.UsenetDiagnostics, SettingsPage.UsenetStats ->
             UsenetRepository.isSupported
-        SettingsPage.PlaybackBuffer -> !isIos
         else -> true
     }
 
@@ -680,6 +679,7 @@ private fun MobileSettingsScreen(
                     page = page,
                     onPageChange = onPageChange,
                 )
+                SettingsPage.NuvioSift -> nuvioSiftSettingsContent(isTablet = false)
                 SettingsPage.Streams -> streamsSettingsContent(
                     isTablet = false,
                 )
@@ -1098,6 +1098,7 @@ private fun TabletSettingsScreen(
                         page = page,
                         onPageChange = ::openInlinePage,
                     )
+                    SettingsPage.NuvioSift -> nuvioSiftSettingsContent(isTablet = true)
                     SettingsPage.Streams -> streamsSettingsContent(
                         isTablet = true,
                     )

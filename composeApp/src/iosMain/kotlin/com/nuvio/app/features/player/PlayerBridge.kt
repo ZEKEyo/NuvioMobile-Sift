@@ -46,6 +46,15 @@ interface NuvioPlayerBridge {
         gamma: Int,
     )
     fun configureAudioOutput(audioOutput: String)
+    fun configureBufferAndNetwork(
+        cacheEnabled: Boolean,
+        demuxerMaxBytesMb: Int,
+        demuxerMaxBackBytesMb: Int,
+        readaheadSecs: Int,
+        parallelConnectionsEnabled: Boolean,
+        parallelConnectionCount: Int,
+        parallelChunkSizeKb: Int,
+    )
     fun setPlaybackSpeed(speed: Float)
     fun setMuted(muted: Boolean)
     fun setResizeMode(mode: Int) // 0=Fit, 1=Fill, 2=Zoom

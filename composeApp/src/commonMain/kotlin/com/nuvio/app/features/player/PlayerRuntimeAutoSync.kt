@@ -8,6 +8,8 @@ import com.nuvio.app.features.autosync.AutoSyncPlayerController
 import com.nuvio.app.features.autosync.AutoSyncPreferencesRepository
 import com.nuvio.app.features.autosync.AutoSyncSubtitleCandidate
 import com.nuvio.app.features.sift.LastUsedMatcher
+import com.nuvio.app.features.sift.SiftContentClassifier
+import com.nuvio.app.features.sift.SiftDiagnostics
 import com.nuvio.app.features.sift.SiftLastUsed
 import com.nuvio.app.features.sift.dubtitle.DubtitleStatus
 import kotlinx.coroutines.flow.collect
@@ -85,10 +87,49 @@ internal fun PlayerScreenRuntime.BindAutoSyncRuntimeEffects() {
             activeController?.setAutoSyncAppliedListener(null)
         }
     }
-    LaunchedEffect(activeVideoId, parentMetaId) {
+    LaunchedEffect(
+        activeVideoId,
+        parentMetaId,
+        parentMetaType,
+        activeStreamTitle,
+        activeSeasonNumber,
+        activeEpisodeNumber,
+        currentStreamFilename,
+        activeStreamFilename,
+        playerMeta,
+        audioTracks,
+    ) {
         val id = activeVideoId?.takeIf { it.isNotBlank() } ?: parentMetaId.takeIf { it.isNotBlank() }
         SiftLastUsed.currentShowKey = LastUsedMatcher.showKey(id)
         DubtitleStatus.currentContentKey = id
+        DubtitleStatus.showTitle = playerMeta?.name?.takeIf { it.isNotBlank() } ?: activeStreamTitle.takeIf { it.isNotBlank() }
+        DubtitleStatus.season = activeSeasonNumber
+        DubtitleStatus.episode = activeEpisodeNumber
+        DubtitleStatus.contentType = parentMetaType.takeIf { it.isNotBlank() } ?: contentType
+        DubtitleStatus.parentMetaId = parentMetaId.takeIf { it.isNotBlank() }
+        val streamText = listOfNotNull(
+            currentStreamFilename,
+            activeStreamFilename,
+            activeStream?.title,
+            activeStream?.name,
+            activeStreamSubtitle,
+        ).joinToString(" ")
+        val trackLangs = audioTracks.mapNotNull { it.language?.takeIf { lang -> lang.isNotBlank() } }
+        val detectedAnime = SiftContentClassifier.isAnime(
+            contentType = parentMetaType.takeIf { it.isNotBlank() } ?: contentType,
+            videoId = activeVideoId,
+            parentMetaId = parentMetaId,
+            genres = playerMeta?.genres.orEmpty(),
+            streamText = streamText,
+            audioLanguages = trackLangs,
+        )
+        if (DubtitleStatus.isAnimeContent != detectedAnime) {
+            SiftDiagnostics.record(
+                "Session",
+                "isAnime=$detectedAnime (type=${parentMetaType}, id=${id ?: "-"}, title=${DubtitleStatus.showTitle ?: "-"}, tracks=${trackLangs.joinToString(",")})",
+            )
+        }
+        DubtitleStatus.isAnimeContent = detectedAnime
     }
     LaunchedEffect(playerController, playbackSnapshot.isLoading, isLoadingAddonSubtitles, addonSubtitles) {
         // Add-ons can finish after Nuvio has completed its first track scan with no subtitle.

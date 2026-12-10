@@ -10,7 +10,7 @@ import kotlinx.atomicfu.locks.synchronized
  * diagnostic summary straight from Settings without needing Xcode or a Mac.
  */
 object SiftDiagnostics {
-    private const val MAX_LINES = 120
+    private const val MAX_LINES = 180
 
     private val lock = SynchronizedObject()
     private val lines = ArrayDeque<String>(MAX_LINES)
@@ -31,6 +31,7 @@ object SiftDiagnostics {
 
     fun dump(): String = synchronized(lock) {
         val settings = SiftPreferencesRepository.settings.value
+        val dub = com.nuvio.app.features.sift.dubtitle.DubtitleStatus
         buildString {
             appendLine("=== Nuvio Sift Diagnostics ===")
             appendLine(
@@ -41,10 +42,19 @@ object SiftDiagnostics {
                 "settings: profanity=${settings.removeProfanity}, mute=${settings.muteSwears}, " +
                     "listen=${settings.listenToAudio}, listenAll=${settings.listenToEverything}, " +
                     "noisySafe=${settings.noisySceneWholeLine}, headStart=${settings.headStart}, " +
-                    "dubtitles=${settings.dubtitles}, autoSwitch=${settings.dubtitleAutoSwitch}, " +
-                    "preferDub=${settings.preferDubSources}, lastUsed=${settings.lastUsed}",
+                    "animeProfanityOff=${settings.disableProfanityForAnime}, " +
+                    "dubtitles=${settings.dubtitles}, dubAnimeOnly=${settings.dubtitlesAnimeOnly}, " +
+                    "autoSwitch=${settings.dubtitleAutoSwitch}, preferDub=${settings.preferDubSources}, " +
+                    "lastUsed=${settings.lastUsed}, subsPerAddon=${settings.subtitlesPerAddon}, " +
+                    "showIncorrectSubs=${settings.showPresumedIncorrectSubtitles}, " +
+                    "mpvCache=${settings.mpvCacheEnabled}(${settings.mpvDemuxerMaxBytesMb}M/${settings.mpvDemuxerMaxBackBytesMb}M/${settings.mpvReadaheadSecs}s), " +
+                    "parallel=${settings.parallelConnectionsEnabled}(${settings.parallelConnectionCount}x${settings.parallelChunkSizeKb}KB)",
             )
-            appendLine("speechModelReady=${isSiftSpeechModelReady()}")
+            appendLine(
+                "session: isAnime=${dub.isAnimeContent}, type=${dub.contentType ?: "-"}, " +
+                    "title=${dub.showTitle ?: "-"}, S${dub.season ?: "-"}E${dub.episode ?: "-"}, " +
+                    "scores=${dub.scores.value.size}, speechModelReady=${isSiftSpeechModelReady()}",
+            )
             appendLine("events (${lines.size}):")
             if (lines.isEmpty()) {
                 appendLine("  (no playback events recorded yet)")

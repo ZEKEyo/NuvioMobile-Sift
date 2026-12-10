@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Extension
@@ -42,8 +43,11 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import com.nuvio.app.core.ui.NuvioToastController
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.build.AppFeaturePolicy
@@ -271,6 +275,7 @@ private fun InstalledAddonRow(
     compact: Boolean = false,
 ) {
     val uriHandler = LocalUriHandler.current
+    val clipboard = LocalClipboardManager.current
     var confirmDeletion by rememberSaveable(addon.manifestUrl) { mutableStateOf(false) }
     val behaviorHints = addon.manifest?.behaviorHints
     val showConfigureAction = behaviorHints?.configurable == true || behaviorHints?.configurationRequired == true
@@ -280,6 +285,10 @@ private fun InstalledAddonRow(
         dragHandleScope = dragHandleScope,
         modifier = modifier,
         compact = compact,
+        onCopyUrlClick = {
+            clipboard.setText(AnnotatedString(addon.manifestUrl))
+            NuvioToastController.show("Addon URL copied")
+        },
         onRefreshClick = {
             AddonRepository.refreshAddon(
                 manifestUrl = addon.manifestUrl,
@@ -524,6 +533,7 @@ private fun EmptyStateCard(
 private fun InstalledAddonCard(
     addon: ManagedAddon,
     dragHandleScope: ReorderableCollectionItemScope?,
+    onCopyUrlClick: () -> Unit,
     onRefreshClick: () -> Unit,
     onEnabledChange: (Boolean) -> Unit,
     onConfigureClick: (() -> Unit)?,
@@ -582,6 +592,12 @@ private fun InstalledAddonCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             AddonDragHandle(dragHandleScope)
+            NuvioIconActionButton(
+                icon = Icons.Rounded.ContentCopy,
+                contentDescription = "Copy addon URL",
+                tint = MaterialTheme.colorScheme.secondary,
+                onClick = onCopyUrlClick,
+            )
             NuvioIconActionButton(
                 icon = Icons.Rounded.Refresh,
                 contentDescription = stringResource(Res.string.addons_refresh),

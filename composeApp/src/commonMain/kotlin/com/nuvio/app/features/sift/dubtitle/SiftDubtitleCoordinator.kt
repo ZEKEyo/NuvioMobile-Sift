@@ -56,6 +56,10 @@ internal class SiftDubtitleCoordinator(
     var isEnglishAudio: Boolean = true
 
     @Volatile
+    var isAnimeContent: Boolean = DubtitleStatus.isAnimeContent
+        private set
+
+    @Volatile
     var activeSubtitleUrl: String? = null
 
     @Volatile
@@ -75,7 +79,61 @@ internal class SiftDubtitleCoordinator(
 
     init {
         DubtitleStatus.clear()
-        val recalled = if (SiftPreferencesRepository.dubtitles.value) DubtitleMemory.recall(contentKey) else null
+        if (isDubtitleAllowed()) {
+            recallRememberedIfAvailable()
+        }
+    }
+
+    private fun isDubtitleAllowed(): Boolean =
+        SiftPreferencesRepository.settings.value.effectiveDubtitles(isAnimeContent)
+
+    fun setAnimeContent(isAnime: Boolean) {
+        if (released) return
+        val changed = isAnimeContent != isAnime
+        isAnimeContent = isAnime
+        DubtitleStatus.isAnimeContent = isAnime
+        if (!isDubtitleAllowed()) {
+            DubtitleStatus.hunting = false
+            DubtitleStatus.publishMeter(null)
+            DubtitleStatus.publishProgress(null)
+            return
+        }
+        if (changed) {
+            SiftDiagnostics.record("Dubtitle", "anime detected -> enabling dubtitle matching")
+            recallRememberedIfAvailable()
+            val (hasCandidates, currentUseful) = synchronized(lock) {
+                candidates.isNotEmpty() to usefulCount
+            }
+            if (hasCandidates && !done && isEnglishAudio) {
+                if (!isSiftSpeechModelReady()) {
+                    DubtitleStatus.publishProgress("Download English speech model in Settings to match dubtitles")
+                } else if (currentUseful >= FIRST_LOOK_WORDS) {
+                    scheduleScoring()
+                } else {
+                    val frac = (currentUseful.toFloat() / DubtitleStatus.CONFIDENT_WORDS).coerceIn(0.06f, 0.45f)
+                    DubtitleStatus.publishProgress("Finding dubtitle… listening to audio ($currentUseful words)")
+                    DubtitleStatus.publishMeter(
+                        DubtitleStatus.Meter(frac, "Finding dubtitle… ${(frac * 100).toInt()}%", done = false),
+                    )
+                }
+            }
+        }
+    }
+
+    fun onAudioUnavailable(reason: String) {
+        if (released || done) return
+        if (!isDubtitleAllowed()) {
+            DubtitleStatus.publishMeter(null)
+            return
+        }
+        DubtitleStatus.hunting = false
+        SiftDiagnostics.record("Dubtitle", "audio unavailable: $reason")
+        DubtitleStatus.publishProgress("Dubtitle check unavailable ($reason)")
+        DubtitleStatus.publishMeter(DubtitleStatus.Meter(1f, "Dubtitle check unavailable", done = true))
+    }
+
+    private fun recallRememberedIfAvailable() {
+        val recalled = DubtitleMemory.recall(contentKey)
         if (!recalled.isNullOrEmpty()) {
             DubtitleStatus.publish(recalled)
             val best = recalled.values.maxByOrNull { it.percent }
@@ -125,7 +183,7 @@ internal class SiftDubtitleCoordinator(
             onAutoSwitch(url, score)
         }
 
-        if (english.isNotEmpty() && !done && SiftPreferencesRepository.dubtitles.value && isEnglishAudio) {
+        if (english.isNotEmpty() && !done && isDubtitleAllowed() && isEnglishAudio) {
             if (!isSiftSpeechModelReady()) {
                 DubtitleStatus.publishProgress("Download English speech model in Settings to match dubtitles")
                 return
@@ -139,13 +197,17 @@ internal class SiftDubtitleCoordinator(
                     DubtitleStatus.Meter(frac, "Finding dubtitle… ${(frac * 100).toInt()}%", done = false),
                 )
             }
+        } else if (!isDubtitleAllowed()) {
+            DubtitleStatus.hunting = false
+            DubtitleStatus.publishMeter(null)
+            DubtitleStatus.publishProgress(null)
         }
     }
 
     /** True when the audio listener should gather speech specifically for dubtitle scoring. */
     fun wantsAudio(): Boolean {
         if (released || done) return false
-        if (!SiftPreferencesRepository.dubtitles.value) return false
+        if (!isDubtitleAllowed()) return false
         if (!isEnglishAudio) return false
         val hasEnoughWords = synchronized(lock) { usefulCount >= DubtitleStatus.CONFIDENT_WORDS }
         if (hasEnoughWords) return false
@@ -154,7 +216,7 @@ internal class SiftDubtitleCoordinator(
 
     fun onHeardWords(words: List<HeardWord>) {
         if (released || done || words.isEmpty()) return
-        if (!SiftPreferencesRepository.dubtitles.value || !isEnglishAudio) return
+        if (!isDubtitleAllowed() || !isEnglishAudio) return
 
         val (currentUseful, hasCandidates) = synchronized(lock) {
             for (w in words) {

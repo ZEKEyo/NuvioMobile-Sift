@@ -475,7 +475,7 @@ class SiftEngine {
 
     companion object {
         const val TAIL_PAD_US = 30_000L
-        const val EXACT_PAD_US = 15_000L
+        const val EXACT_PAD_US = 25_000L
         const val DECISION_LEAD_US = 450_000L
         const val LINE_PAD_US = 100_000L
         const val SHORT_LINE_US = 2_200_000L

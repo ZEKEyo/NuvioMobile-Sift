@@ -10,7 +10,9 @@ import SherpaOnnxC
 
 private let audioSyncSampleRate: Int32 = 16_000
 private let audioSyncNoTimestamp = Int64.min
-private let audioSyncMaxSeekMissMs: Int64 = 30_000
+private let audioSyncMaxEarlySeekMs: Int64 = 180_000
+private let audioSyncMaxLateSeekMs: Int64 = 60_000
+private let audioSyncMaxSkipBytes: Int64 = 32_000_000
 private let audioSyncMinSpeedRatio = 3.0
 
 enum AudioSyncNativeRegistration {
@@ -128,10 +130,15 @@ private final class AudioSyncSpotDecoder {
         if !headerText.isEmpty { av_dict_set(&options, "headers", headerText, 0) }
         if let userAgent { av_dict_set(&options, "user_agent", userAgent, 0) }
         av_dict_set(&options, "rw_timeout", "20000000", 0)
+        if url.lowercased().hasPrefix("http://") || url.lowercased().hasPrefix("https://") {
+            av_dict_set(&options, "reconnect", "1", 0)
+            av_dict_set(&options, "reconnect_streamed", "1", 0)
+            av_dict_set(&options, "reconnect_delay_max", "3", 0)
+        }
         let opened = avformat_open_input(&formatContext, url, nil, &options)
         av_dict_free(&options)
         guard opened >= 0, let context = formatContext else {
-            return AudioSyncNativeSpotResult(sampled: 0, bytes: 0, failure: "stream could not be opened")
+            return AudioSyncNativeSpotResult(sampled: 0, bytes: 0, failure: "stream could not be opened (ret=\(opened))")
         }
         defer { avformat_close_input(&formatContext) }
         guard avformat_find_stream_info(context, nil) >= 0 else {
@@ -143,9 +150,7 @@ private final class AudioSyncSpotDecoder {
               let codec = avcodec_find_decoder(parameters.pointee.codec_id) else {
             return AudioSyncNativeSpotResult(sampled: 0, bytes: 0, failure: "no audio track")
         }
-        for index in 0..<Int(context.pointee.nb_streams) where index != streamIndex {
-            context.pointee.streams[index]?.pointee.discard = AVDISCARD_ALL
-        }
+        setNonAudioDiscard(context, audioStreamIndex: streamIndex, discard: AVDISCARD_ALL)
         var codecContext = avcodec_alloc_context3(codec)
         defer { avcodec_free_context(&codecContext) }
         guard let decoder = codecContext,
@@ -169,20 +174,30 @@ private final class AudioSyncSpotDecoder {
         let startedAt = Date()
         var sampled: Int32 = 0
         var failure: String?
+        let pbSeekable = context.pointee.pb?.pointee.seekable ?? 0
         for (index, spotStartMs) in spotsMs.enumerated() {
             if sink.isCancelled() || bytesRead(context) >= maxBytes { break }
             let seekTargetUs = spotStartMs * 1_000 + startTimeUs
-            guard av_seek_frame(context, -1, seekTargetUs, AVSEEK_FLAG_BACKWARD) >= 0 else {
-                failure = "stream cannot seek"
-                break
+            let seekRet = seekToSpot(
+                context: context,
+                streamIndex: streamIndex,
+                timeBase: timeBase,
+                seekTargetUs: seekTargetUs
+            )
+            if seekRet < 0 && spotStartMs > 10_000 {
+                failure = "stream cannot seek (ret=\(seekRet), at=\(spotStartMs)ms, stream=\(streamIndex), seekable=\(pbSeekable))"
+                if pbSeekable == 0 { break }
+                continue
             }
             avcodec_flush_buffers(decoder)
             let resampler = AudioSyncResampler()
-            let spotStartBytes = bytesRead(context)
+            let preSkipBytes = bytesRead(context)
+            var spotStartBytes = preSkipBytes
             let share = max(0, targetBytes - spotStartBytes) / Int64(spotsMs.count - index)
+            let wantStartUs = max(0, (spotStartMs - 1_500) * 1_000)
             let endUs = (spotStartMs + spotMs) * 1_000
             var firstUs: Int64?
-            var seekMissed = false
+            var seekMissReason: String?
             while !sink.isCancelled() {
                 if av_read_frame(context, packet) < 0 { break }
                 defer { av_packet_unref(packet) }
@@ -190,12 +205,25 @@ private final class AudioSyncSpotDecoder {
                 let rawTime = packet.pointee.pts != audioSyncNoTimestamp ? packet.pointee.pts : packet.pointee.dts
                 guard rawTime != audioSyncNoTimestamp else { continue }
                 let timeUs = av_rescale_q(rawTime, timeBase, microseconds) - startTimeUs
+                let timeMs = timeUs / 1_000
                 if firstUs == nil {
-                    if abs(timeUs / 1_000 - spotStartMs) > audioSyncMaxSeekMissMs {
-                        seekMissed = true
+                    if timeMs > spotStartMs + audioSyncMaxLateSeekMs {
+                        seekMissReason = "seek overshot (\(timeMs)ms > \(spotStartMs)ms)"
                         break
                     }
+                    if spotStartMs - timeMs > audioSyncMaxEarlySeekMs {
+                        seekMissReason = "seek landed too early (\(timeMs)ms for \(spotStartMs)ms)"
+                        break
+                    }
+                    if timeUs < wantStartUs {
+                        if bytesRead(context) - preSkipBytes >= audioSyncMaxSkipBytes {
+                            seekMissReason = "skip cap reached at \(timeMs)ms for \(spotStartMs)ms"
+                            break
+                        }
+                        continue
+                    }
                     firstUs = timeUs
+                    spotStartBytes = bytesRead(context)
                 }
                 if timeUs >= endUs { break }
                 let readBytes = bytesRead(context)
@@ -220,7 +248,7 @@ private final class AudioSyncSpotDecoder {
                     sink: sink
                 )
             }
-            if !seekMissed && !sink.isCancelled() {
+            if seekMissReason == nil && !sink.isCancelled() {
                 decode(
                     packet: nil,
                     decoder: decoder,
@@ -232,14 +260,49 @@ private final class AudioSyncSpotDecoder {
                 )
             }
             resampler.close()
-            if seekMissed {
-                failure = "stream cannot seek"
-                break
+            if let reason = seekMissReason {
+                failure = reason
+                continue
             }
             if firstUs != nil { sampled += 1 }
             sink.onSpotEnd()
         }
-        return AudioSyncNativeSpotResult(sampled: sampled, bytes: bytesRead(context), failure: failure)
+        return AudioSyncNativeSpotResult(sampled: sampled, bytes: bytesRead(context), failure: sampled > 0 ? nil : failure)
+    }
+
+    private func setNonAudioDiscard(
+        _ context: UnsafeMutablePointer<AVFormatContext>,
+        audioStreamIndex: Int,
+        discard: AVDiscard
+    ) {
+        for index in 0..<Int(context.pointee.nb_streams) where index != audioStreamIndex {
+            context.pointee.streams[index]?.pointee.discard = discard
+        }
+    }
+
+    private func seekToSpot(
+        context: UnsafeMutablePointer<AVFormatContext>,
+        streamIndex: Int,
+        timeBase: AVRational,
+        seekTargetUs: Int64
+    ) -> Int32 {
+        // Matroska's matroska_read_seek skips streams marked AVDISCARD_ALL when seeking on the
+        // default video stream (-1), which causes seeks to fail or jump to 0. Re-enable non-audio
+        // streams only for the seek call, then restore AVDISCARD_ALL before reading packets.
+        setNonAudioDiscard(context, audioStreamIndex: streamIndex, discard: AVDISCARD_DEFAULT)
+        defer { setNonAudioDiscard(context, audioStreamIndex: streamIndex, discard: AVDISCARD_ALL) }
+
+        var ret = av_seek_frame(context, -1, seekTargetUs, AVSEEK_FLAG_BACKWARD)
+        if ret >= 0 { return ret }
+
+        let streamTarget = av_rescale_q(seekTargetUs, microseconds, timeBase)
+        ret = av_seek_frame(context, Int32(streamIndex), streamTarget, AVSEEK_FLAG_BACKWARD)
+        if ret >= 0 { return ret }
+
+        ret = avformat_seek_file(context, -1, Int64.min, seekTargetUs, seekTargetUs + 30_000_000, 0)
+        if ret >= 0 { return ret }
+
+        return av_seek_frame(context, Int32(streamIndex), streamTarget, AVSEEK_FLAG_ANY)
     }
 
     private func bytesRead(_ context: UnsafeMutablePointer<AVFormatContext>) -> Int64 {
@@ -283,16 +346,29 @@ private final class AudioSyncSpotDecoder {
     private func chooseAudioStream(_ context: UnsafeMutablePointer<AVFormatContext>) -> Int? {
         let wanted = normalizedLanguage(audioLanguage)
         var first: Int?
+        var titleFallback: Int?
         for index in 0..<Int(context.pointee.nb_streams) {
             guard let stream = context.pointee.streams[index],
                   let parameters = stream.pointee.codecpar,
                   parameters.pointee.codec_type == AVMEDIA_TYPE_AUDIO else { continue }
             if first == nil { first = index }
-            guard let wanted,
-                  let entry = av_dict_get(stream.pointee.metadata, "language", nil, 0),
-                  let value = entry.pointee.value else { continue }
-            if normalizedLanguage(String(cString: value)) == wanted { return index }
+            guard let wanted else { continue }
+            if let entry = av_dict_get(stream.pointee.metadata, "language", nil, 0),
+               let value = entry.pointee.value,
+               normalizedLanguage(String(cString: value)) == wanted {
+                return index
+            }
+            if titleFallback == nil,
+               wanted == "en",
+               let titleEntry = av_dict_get(stream.pointee.metadata, "title", nil, 0),
+               let titleVal = titleEntry.pointee.value {
+                let lower = String(cString: titleVal).lowercased()
+                if lower.contains("english") || lower.contains("eng") || lower.contains("dub") {
+                    titleFallback = index
+                }
+            }
         }
+        if let titleFallback { return titleFallback }
         let best = av_find_best_stream(context, AVMEDIA_TYPE_AUDIO, -1, -1, nil, 0)
         return best >= 0 ? Int(best) : first
     }
@@ -300,7 +376,40 @@ private final class AudioSyncSpotDecoder {
     private func normalizedLanguage(_ language: String?) -> String? {
         guard let value = language?.trimmingCharacters(in: .whitespaces).lowercased(), !value.isEmpty,
               !["und", "mul", "zxx", "mis", "unknown"].contains(value) else { return nil }
-        return value.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init)
+        guard let primary = value.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) else {
+            return nil
+        }
+        switch primary {
+        case "eng", "english": return "en"
+        case "jpn", "japanese": return "ja"
+        case "spa", "spanish": return "es"
+        case "fre", "fra", "french": return "fr"
+        case "deu", "ger", "german": return "de"
+        case "ita", "italian": return "it"
+        case "por", "portuguese": return "pt"
+        case "rus", "russian": return "ru"
+        case "kor", "korean": return "ko"
+        case "zho", "chi", "chinese": return "zh"
+        case "ara", "arabic": return "ar"
+        case "hin", "hindi": return "hi"
+        case "tur", "turkish": return "tr"
+        case "pol", "polish": return "pl"
+        case "nld", "dut", "dutch": return "nl"
+        case "swe", "swedish": return "sv"
+        case "nor", "norwegian": return "no"
+        case "dan", "danish": return "da"
+        case "fin", "finnish": return "fi"
+        case "ces", "cze", "czech": return "cs"
+        case "hun", "hungarian": return "hu"
+        case "ron", "rum", "romanian": return "ro"
+        case "ell", "gre", "greek": return "el"
+        case "heb", "hebrew": return "he"
+        case "vie", "vietnamese": return "vi"
+        case "tha", "thai": return "th"
+        case "ind", "indonesian": return "id"
+        case "ukr", "ukrainian": return "uk"
+        default: return primary
+        }
     }
 }
 

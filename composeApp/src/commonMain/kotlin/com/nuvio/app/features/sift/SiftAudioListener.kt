@@ -42,6 +42,7 @@ internal class SiftAudioListener(
     private val durationMs: () -> Long = { 0L },
     private val wantsDubtitleAudio: () -> Boolean = { false },
     private val onHeardWords: (List<HeardWord>) -> Unit = {},
+    private val onAudioUnavailable: (String) -> Unit = {},
     private val log: (String) -> Unit = {},
 ) {
     @Volatile
@@ -55,6 +56,9 @@ internal class SiftAudioListener(
     private val released = atomic(false)
     private val seekGeneration = atomic(0)
     private val dubtitleSpotsSampled = atomic(false)
+    private var totalWordsHeard = 0
+    private var lastReadFailure: String? = null
+    private var unavailableNotified = false
 
     fun start() {
         if (!started.compareAndSet(expect = false, update = true)) return
@@ -122,6 +126,10 @@ internal class SiftAudioListener(
                 }
 
                 if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                    if (!unavailableNotified) {
+                        unavailableNotified = true
+                        onAudioUnavailable(lastReadFailure ?: "audio stream unreadable")
+                    }
                     siftSleepMs(1_500L)
                     continue
                 }
@@ -172,7 +180,7 @@ internal class SiftAudioListener(
                         "sampling ${spots.size} dubtitle spots at ${spots.joinToString { "${it / 1000}s" }} (lang=${selectedAudioLanguage() ?: "auto"})",
                     )
                     feedToSiftEngine = false
-                    readSpots(
+                    val spotMaxUs = readSpots(
                         spotsMs = spots,
                         spotMs = DUBTITLE_SPOT_MS,
                         gen = gen,
@@ -182,6 +190,10 @@ internal class SiftAudioListener(
                     )
                     feedToSiftEngine = true
                     analyzer.reset()
+                    SiftDiagnostics.record(
+                        "Listener",
+                        "dubtitle spot pass finished (maxUs=$spotMaxUs, wordsSoFar=$totalWordsHeard)",
+                    )
                     continue
                 }
 
@@ -321,6 +333,7 @@ internal class SiftAudioListener(
         }
         segmenter.flush()
         if (result.failure != null && result.sampled == 0) {
+            lastReadFailure = result.failure
             SiftDiagnostics.record("Listener", "spot read failed: ${result.failure}")
             log("Sift audio spot read failed: ${result.failure}")
             return -1L
@@ -358,6 +371,12 @@ internal class SiftAudioListener(
             engine.onHeard(heardWords)
         }
         if (heardWords.isNotEmpty()) {
+            val prevBucket = totalWordsHeard / 25
+            totalWordsHeard += heardWords.size
+            if (prevBucket == 0 || totalWordsHeard / 25 > prevBucket) {
+                val sample = heardWords.take(4).joinToString(" ") { it.text }
+                SiftDiagnostics.record("Listener", "heard $totalWordsHeard words total (e.g. \"$sample\")")
+            }
             onHeardWords(heardWords)
         }
     }

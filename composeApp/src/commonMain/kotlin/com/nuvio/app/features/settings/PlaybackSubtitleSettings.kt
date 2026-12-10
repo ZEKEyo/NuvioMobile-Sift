@@ -69,11 +69,6 @@ internal fun PlaybackSubtitleSettings(
                     onClick = { showSecondarySubtitleDialog = true },
                 )
                 SettingsGroupDivider(isTablet = isTablet)
-                SiftPlaybackSettingsRows(
-                    isTablet = isTablet,
-                    enabled = !settings.externalPlayerEnabled,
-                )
-                SettingsGroupDivider(isTablet = isTablet)
                 AutoSyncPlaybackSettingsRows(
                     isTablet = isTablet,
                     enabled = !settings.externalPlayerEnabled,

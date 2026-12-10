@@ -2,6 +2,7 @@ package com.nuvio.app.features.autosync
 
 import com.nuvio.app.features.sift.SiftPreferencesRepository
 import com.nuvio.app.features.sift.SiftSubtitleCensor
+import com.nuvio.app.features.sift.dubtitle.DubtitleStatus
 import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.Dispatchers
@@ -33,7 +34,7 @@ internal object IosAutoSyncMpvPlatform : AutoSyncMpvPlatform {
                 ?.filter { it.startsWith(stalePrefix) && it != fileName }
                 ?.forEach { fileManager.removeItemAtPath("$directory/$it", null) }
             SiftPreferencesRepository.ensureLoaded()
-            val finalContent = if (SiftPreferencesRepository.removeProfanity.value) {
+            val finalContent = if (SiftPreferencesRepository.settings.value.effectiveRemoveProfanity(DubtitleStatus.isAnimeContent)) {
                 SiftSubtitleCensor.censorFile(content, SiftPreferencesRepository.matcher())
             } else {
                 content

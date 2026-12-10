@@ -131,7 +131,7 @@ data class SubtitleStyleState(
     val bottomOffset: Int = 20,
     val stripSdh: Boolean = false,
     val useForcedSubtitles: Boolean = true,
-    val showOnlyPreferredLanguages: Boolean = false,
+    val showOnlyPreferredLanguages: Boolean = true,
     val appearance: SubtitleAppearance = SubtitleAppearance(),
 ) {
     companion object {

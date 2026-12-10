@@ -38,9 +38,25 @@ All three are on Android TV (with Scene skipping planned). **The iPhone app now 
 - **Xcode 26.6 lacked the iOS 27 APIs this code uses.** That is why the workflow uses the `xcode-27` runner.
 
 ## Current state (2026-12-10)
-- **`ios-sift-10` is the latest live release** (built green on first try on `cmp-rewrite` at commit `3fb34b19`, run `48490424261`, ready for iPhone testing).
+- **`ios-sift-10` is the latest live release** (commit `3fb34b19`, run `48490424261`).
   - SideStore source: https://github.com/ZEKEyo/NuvioMobile-Sift/releases/latest/download/sidestore.json
   - Direct latest IPA URL: https://github.com/ZEKEyo/NuvioMobile-Sift/releases/latest/download/nuvio-sift.ipa
+- **Pushed for `ios-sift-11` (building on GitHub Actions):**
+  - **Fixed iOS `"stream cannot seek"` + ISO-639 `"en"`/`"eng"` mismatch (`AudioSyncNativeBridge.swift`):** temporarily re-enables non-audio streams during `av_seek_frame` (fixes Matroska/MKV seek failure caused by `AVDISCARD_ALL`), adds multi-strategy seek fallback + HTTP reconnect flags + early-seek fast-skip up to 3 min + exact FFmpeg diagnostic reasons, and normalizes ISO-639-1/ISO-639-2 codes (`eng`→`en`, `jpn`→`ja`, etc.) so Dual Audio MKVs pick the English track instead of Japanese. Unlocks both Dubtitles AND word-exact muting on all non-Sift subtitle addons!
+  - **Fixed profanity mute onset latency (`MPVPlayerBridge.swift`, `SiftEngine.kt`, `SiftPreferencesRepository.kt`):** compensates for `ao=audiounit` + `audio-buffer` + live `AVAudioSession.outputLatency` (adapts automatically to iPhone speakers & AirPods), raises default un-snapped lead pad to 120 ms (matching TV) and `EXACT_PAD_US` to 25 ms so the start of profanity doesn't slip through.
+  - **Anime classifier + Anime-only Dubtitles + "Disable profanity filter for anime" (`SiftContentClassifier.kt`, `SiftDubtitleCoordinator.kt`, `PlayerEngine.ios.kt`, `PlayerRuntimeAutoSync.kt`):** skips dubtitle hunting and the corner `DubtitleMeter` on live-action movies (like *Wolf of Wall Street*), clears the meter cleanly if audio is unreadable (never stuck at 6%), and adds **"Disable profanity filter for anime"** (turns off profanity censoring/muting on anime while keeping AudioSync & Dubtitles running).
+  - **Subtitle accuracy, sorting, cap, & badges (`SubtitleModal.kt`, `SubtitleSelectionModel.kt`, `SubtitleAudioModels.kt`):**
+    - Defaults **"Show only preferred languages"** to **ON**.
+    - Floats **Sift subtitles** to the top whenever profanity filtering is enabled.
+    - Filters out presumed-incorrect episode/season subtitles (e.g. Naruto S08E200 on Ep 48) with a one-tap **"Show presumed incorrect (N)"** toggle in the subtitle rail, and excludes them from dubtitle candidate slots.
+    - Adds **"Subtitles per addon"** cap (1/2/3/5/10/All, default 3) + **`"25/50"` (shown/total)** count badges.
+    - Moves Dubtitle `%` match line prominently directly below the source chip so it's never cut off.
+  - **Unified top-level `"Nuvio Sift"` Settings tab + `"swears"` → `"profanity"` (`SettingsModels.kt`, `SettingsRootPage.kt`, `SettingsScreen.kt`, `SiftPlaybackSettings.kt`, `SubtitleStylePanel.kt`):** moved all Sift settings into one top-level **Nuvio Sift** tab divided into 5 subcategories (Quick Setup, Profanity Filter, Dubtitles & Subtitles, Sources & Memory, Diagnostics) and replaced all user-facing `"swear"`/`"swears"` text with `"profanity"`.
+  - **UX & polish:** added **ZEKEyo** creator credit in About, **Copy URL** button on every installed addon card and Fusion badge URL (plus `SelectionContainer`), rolling marquee (`basicMarquee`) on long settings/menu/subtitle titles, and expanded `SiftDiagnostics` (180 lines, anime/track/word counts).
+  - **Network & Buffer parity on iOS & Android (`PlaybackBufferSettings.kt`, `IosParallelRangeProxy.swift`, `MPVPlayerBridge.swift`, `ParallelRangeDataSource.kt`):**
+    - Unlocked **Settings → Playback → Buffer** on iOS with live libmpv controls (`cache`, `demuxer-max-bytes` 32–512 MB, `demuxer-max-back-bytes` 16–256 MB, `demuxer-readahead-secs` 10–300 s).
+    - Added **Simultaneous chunk downloads** (2–12 connections, 512 KB–16 MB chunks) working on **BOTH iOS** (via token-authenticated local loopback HTTP Range proxy `IosParallelRangeProxy.swift` feeding libmpv, with automatic `206` probe and instant fallback for HLS/DASH/non-range streams) **AND Android Mobile** (via OkHttp `ParallelRangeDataSource.kt` in ExoPlayer).
+  - **README & GitHub tidy-up (`README.md`, `assets/brand/nuvio-sift.png`, `.github/`, `CONTRIBUTING.md`):** replaced upstream `NuvioMedia` README, removed 11 unused upstream workflows and stale `store.json`/`store-beta.json`, and tailored issue/PR templates for Nuvio Mobile Sift.
 - **Included in `ios-sift-6` and `ios-sift-7` (verified on iPhone 17 Pro):**
   - **Stream crash fix:** `StreamRegex` (`commonMain` / `androidMain` / `iosMain`) uses native `NSRegularExpression` (ICU) on iOS to prevent Kotlin/Native recursive regex stack overflows; `StreamBadgeMatcher` uses zero-regex whitespace normalization.
   - **Step 1 (profanity censoring):** `ProfanityMatcher`, `CleanCue`, `SiftSubtitleCensor`, `SiftPreferencesRepository` + `SiftPreferencesIos`/`Android`, pre-censored addon subtitles, and line-by-line censored built-in tracks (including ASS/SSA).

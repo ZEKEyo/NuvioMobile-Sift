@@ -99,7 +99,7 @@ fun SubtitleStylePanel(
         )
         if (siftSettings.removeProfanity) {
             SubtitleToggleControl(
-                title = "Mute Swears (Nuvio Sift)",
+                title = "Mute Profanity (Nuvio Sift)",
                 checked = siftSettings.muteSwears,
                 onCheckedChange = SiftPreferencesRepository::setMuteSwears,
             )

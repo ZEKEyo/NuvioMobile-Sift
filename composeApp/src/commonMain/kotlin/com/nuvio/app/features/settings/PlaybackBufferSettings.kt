@@ -6,8 +6,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.features.player.PlaybackBufferSettings as BufferLimits
 import com.nuvio.app.features.player.playbackHeapBufferMaxMb
 import com.nuvio.app.features.player.VodCacheSizeMode
@@ -17,6 +21,8 @@ import com.nuvio.app.features.player.isExoNativeMemorySupported
 import com.nuvio.app.features.player.playbackCacheUsableSpaceBytes
 import com.nuvio.app.features.player.AndroidPlaybackEngine
 import com.nuvio.app.features.player.PlayerSettingsRepository
+import com.nuvio.app.features.sift.SiftPreferencesRepository
+import com.nuvio.app.isIos
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 import com.nuvio.app.features.player.PlayerSettingsUiState
@@ -26,8 +32,65 @@ internal fun PlaybackBufferSettings(
     isTablet: Boolean,
     settings: PlayerSettingsUiState,
 ) {
-    val exoOptionsEnabled = !settings.externalPlayerEnabled && settings.androidPlaybackEngine != AndroidPlaybackEngine.Libmpv
+    val siftSettings by remember {
+        SiftPreferencesRepository.ensureLoaded()
+        SiftPreferencesRepository.settings
+    }.collectAsStateWithLifecycle()
+    val playbackEnabled = !settings.externalPlayerEnabled
+    val exoOptionsEnabled = !isIos && playbackEnabled && settings.androidPlaybackEngine != AndroidPlaybackEngine.Libmpv
     Column(verticalArrangement = Arrangement.spacedBy(if (isTablet) 18.dp else 12.dp)) {
+        if (isIos) {
+            SettingsSection(
+                title = "libmpv Cache & Readahead",
+                isTablet = isTablet,
+            ) {
+                SettingsGroup(isTablet = isTablet) {
+                    SettingsSwitchRow(
+                        title = "Enable libmpv demuxer cache",
+                        description = "Caches upcoming video and audio in memory so variable connections stay smooth without rebuffering.",
+                        checked = siftSettings.mpvCacheEnabled,
+                        enabled = playbackEnabled,
+                        isTablet = isTablet,
+                        onCheckedChange = SiftPreferencesRepository::setMpvCacheEnabled,
+                    )
+                    if (siftSettings.mpvCacheEnabled) {
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsSliderRow(
+                            title = "Max forward cache (demuxer-max-bytes)",
+                            value = siftSettings.mpvDemuxerMaxBytesMb,
+                            valueText = { mb -> "$mb MB" },
+                            valueRange = 32..512,
+                            step = 16,
+                            isTablet = isTablet,
+                            enabled = playbackEnabled,
+                            onValueChange = SiftPreferencesRepository::setMpvDemuxerMaxBytesMb,
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsSliderRow(
+                            title = "Max back cache (demuxer-max-back-bytes)",
+                            value = siftSettings.mpvDemuxerMaxBackBytesMb,
+                            valueText = { mb -> "$mb MB" },
+                            valueRange = 16..256,
+                            step = 16,
+                            isTablet = isTablet,
+                            enabled = playbackEnabled,
+                            onValueChange = SiftPreferencesRepository::setMpvDemuxerMaxBackBytesMb,
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsSliderRow(
+                            title = "Readahead duration (demuxer-readahead-secs)",
+                            value = siftSettings.mpvReadaheadSecs,
+                            valueText = { secs -> "${secs}s" },
+                            valueRange = 10..300,
+                            step = 10,
+                            isTablet = isTablet,
+                            enabled = playbackEnabled,
+                            onValueChange = SiftPreferencesRepository::setMpvReadaheadSecs,
+                        )
+                    }
+                }
+            }
+        } else {
         SettingsSection(
             title = stringResource(Res.string.settings_playback_page_buffer),
             isTablet = isTablet,
@@ -251,8 +314,73 @@ internal fun PlaybackBufferSettings(
                 }
             }
         }
+        }
+
+        SettingsSection(
+            title = "Network & Parallel Downloads",
+            isTablet = isTablet,
+        ) {
+            val parallelControlEnabled = if (isIos) playbackEnabled else exoOptionsEnabled
+            SettingsGroup(isTablet = isTablet) {
+                SettingsSwitchRow(
+                    title = "Simultaneous chunk downloads",
+                    description = if (isIos) {
+                        "Downloads upcoming chunks in parallel over multiple HTTP connections via a local loopback proxy for libmpv. Automatically falls back for HLS/DASH or non-range servers."
+                    } else {
+                        "Downloads upcoming chunks in parallel over multiple HTTP connections in ExoPlayer. Automatically falls back for HLS/DASH or non-range servers."
+                    },
+                    checked = siftSettings.parallelConnectionsEnabled,
+                    enabled = parallelControlEnabled,
+                    isTablet = isTablet,
+                    onCheckedChange = SiftPreferencesRepository::setParallelConnectionsEnabled,
+                )
+                if (siftSettings.parallelConnectionsEnabled) {
+                    SettingsGroupDivider(isTablet = isTablet)
+                    SettingsSliderRow(
+                        title = "Parallel connections",
+                        value = siftSettings.parallelConnectionCount,
+                        valueText = { count -> "$count" },
+                        valueRange = 2..12,
+                        step = 1,
+                        isTablet = isTablet,
+                        enabled = parallelControlEnabled,
+                        onValueChange = SiftPreferencesRepository::setParallelConnectionCount,
+                    )
+                    SettingsGroupDivider(isTablet = isTablet)
+                    val chunkOptions = SiftPreferencesRepository.PARALLEL_CHUNK_SIZE_KB_OPTIONS
+                    val chunkLabel = formatParallelChunkSize(siftSettings.parallelChunkSizeKb)
+                    SettingsNavigationRow(
+                        title = "Chunk size",
+                        description = "Size of each parallel range request. Larger chunks improve high-bitrate 4K throughput; smaller chunks speed up seeking. Tap to cycle.",
+                        enabled = parallelControlEnabled,
+                        isTablet = isTablet,
+                        trailingContent = { ValueBox(text = chunkLabel) },
+                        onClick = {
+                            val idx = chunkOptions.indexOf(siftSettings.parallelChunkSizeKb)
+                            val next = chunkOptions[(idx + 1) % chunkOptions.size]
+                            SiftPreferencesRepository.setParallelChunkSizeKb(next)
+                        },
+                    )
+                }
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsNavigationRow(
+                    title = "Reset buffer & network defaults",
+                    description = "Restores default libmpv cache/readahead and parallel download settings.",
+                    enabled = playbackEnabled,
+                    isTablet = isTablet,
+                    trailingContent = { ValueBox(text = "Reset") },
+                    onClick = {
+                        SiftPreferencesRepository.resetBufferAndNetworkDefaults()
+                        NuvioToastController.show("Buffer & network defaults restored")
+                    },
+                )
+            }
+        }
     }
 }
+
+private fun formatParallelChunkSize(kb: Int): String =
+    if (kb >= 1024) "${kb / 1024} MB" else "$kb KB"
 
 private fun vodCacheSliderStep(minMb: Int, maxMb: Int): Int {
     val span = (maxMb - minMb).coerceAtLeast(1)

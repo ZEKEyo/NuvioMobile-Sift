@@ -41,6 +41,7 @@ import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.getString
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
@@ -364,6 +365,10 @@ private fun ExoPlayerSurface(
                 } else factory
             }
     }
+    val siftSettings by remember {
+        com.nuvio.app.features.sift.SiftPreferencesRepository.ensureLoaded()
+        com.nuvio.app.features.sift.SiftPreferencesRepository.settings
+    }.collectAsStateWithLifecycle()
     val dataSourceFactory = remember(
         context,
         sourceUrl,
@@ -375,9 +380,12 @@ private fun ExoPlayerSurface(
         playerSettings.vodCacheEnabled,
         playerSettings.vodCacheSizeMode,
         playerSettings.vodCacheSizeMb,
+        siftSettings.parallelConnectionsEnabled,
+        siftSettings.parallelConnectionCount,
+        siftSettings.parallelChunkSizeKb,
     ) {
         val loopbackSource = isLoopbackPlaybackSource(sourceUrl)
-        val upstream = PlatformPlaybackDataSourceFactory.create(
+        val rawUpstream = PlatformPlaybackDataSourceFactory.create(
             context = context,
             defaultRequestHeaders = sanitizedSourceHeaders,
             defaultResponseHeaders = sanitizedSourceResponseHeaders,
@@ -393,6 +401,22 @@ private fun ExoPlayerSurface(
         val adaptive = mimeType == MimeTypes.APPLICATION_M3U8 ||
             mimeType == MimeTypes.APPLICATION_MPD ||
             mimeType == MimeTypes.APPLICATION_SS
+        val upstream = if (
+            siftSettings.parallelConnectionsEnabled &&
+            !adaptive &&
+            !loopbackSource &&
+            !useYoutubeChunkedPlayback
+        ) {
+            ParallelRangeDataSource.Factory(
+                client = PlayerPlaybackNetworking.playbackHttpClient,
+                fallbackFactory = rawUpstream,
+                defaultHeaders = sanitizedSourceHeaders,
+                parallelConnections = siftSettings.parallelConnectionCount,
+                chunkSizeKb = siftSettings.parallelChunkSizeKb,
+            )
+        } else {
+            rawUpstream
+        }
         // A torrent response that closes early would be stored as the whole file.
         // The next open past that length then fails before the stream can resume.
         if (loopbackSource && playerSettings.vodCacheEnabled && !useYoutubeChunkedPlayback && !adaptive) {

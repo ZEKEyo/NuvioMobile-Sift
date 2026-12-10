@@ -1,11 +1,14 @@
 package com.nuvio.app.features.player
 
+import com.nuvio.app.features.sift.SourceEpisodeMatcher
+
 internal const val SubtitleOffLanguageKey = "__off__"
 internal const val SubtitleUnknownLanguageKey = "__unknown__"
 
 internal data class SubtitleLanguageItem(
     val key: String,
     val count: Int,
+    val shown: Int = count,
 )
 
 internal enum class SubtitleOptionsRailEmptyContent {
@@ -39,6 +42,33 @@ internal val AddonSubtitle.formatBadge: SubtitleFormatBadge?
         return if (path.endsWith(".ass") || path.endsWith(".ssa")) SubtitleFormatBadge.ASS else null
     }
 
+internal fun AddonSubtitle.isSiftSubtitle(): Boolean =
+    addonName?.contains("sift", ignoreCase = true) == true ||
+        id.startsWith("sift-", ignoreCase = true) ||
+        url.contains("sift-nuvio", ignoreCase = true)
+
+internal fun AddonSubtitle.episodeMatchText(): String {
+    val filePart = url.substringBefore('#').substringBefore('?').substringAfterLast('/')
+        .takeIf { it.any(Char::isLetter) }
+    return listOfNotNull(title, label, display, id.takeIf { it.any(Char::isLetter) }, filePart)
+        .joinToString(" ")
+}
+
+internal fun AddonSubtitle.isPresumedIncorrectEpisode(
+    showTitle: String?,
+    season: Int?,
+    episode: Int?,
+): Boolean {
+    if (episode == null) return false
+    if (isSiftSubtitle()) return false
+    return SourceEpisodeMatcher.match(
+        text = episodeMatchText(),
+        showTitle = showTitle,
+        season = season,
+        episode = episode,
+    ) == SourceEpisodeMatcher.MISMATCH
+}
+
 internal fun AddonSubtitle.matchesSelection(selectedId: String?): Boolean {
     if (selectedId.isNullOrBlank()) return false
     return url == selectedId || id == selectedId || selectionKey == selectedId
@@ -67,15 +97,40 @@ internal fun buildSubtitleLanguageItems(
     preferredLanguages: List<String>,
     showOnlyPreferredLanguages: Boolean,
     selectedLanguageKey: String,
+    perAddonLimit: Int = 0,
+    alwaysShownUrls: Set<String> = emptySet(),
+    filterIncorrect: Boolean = false,
+    showTitle: String? = null,
+    season: Int? = null,
+    episode: Int? = null,
 ): List<SubtitleLanguageItem> {
     val counts = linkedMapOf<String, Int>()
+    val shownCounts = linkedMapOf<String, Int>()
+    val perAddonSeen = mutableMapOf<Pair<String, String>, Int>()
+    var hasBuiltInUnknown = false
     subtitleTracks.forEach { track ->
         val key = track.subtitleLanguageKey()
+        if (key == SubtitleUnknownLanguageKey) hasBuiltInUnknown = true
         counts[key] = (counts[key] ?: 0) + 1
+        shownCounts[key] = (shownCounts[key] ?: 0) + 1
     }
     addonSubtitles.forEach { subtitle ->
         val key = subtitleLanguageKey(subtitle.language)
         counts[key] = (counts[key] ?: 0) + 1
+        val isAlwaysShown = subtitle.url in alwaysShownUrls || subtitle.isSiftSubtitle()
+        if (filterIncorrect && !isAlwaysShown && subtitle.isPresumedIncorrectEpisode(showTitle, season, episode)) {
+            return@forEach
+        }
+        if (isAlwaysShown) {
+            shownCounts[key] = (shownCounts[key] ?: 0) + 1
+            return@forEach
+        }
+        val addonKey = key to (subtitle.addonName ?: "")
+        val seen = perAddonSeen[addonKey] ?: 0
+        perAddonSeen[addonKey] = seen + 1
+        if (perAddonLimit <= 0 || seen < perAddonLimit) {
+            shownCounts[key] = (shownCounts[key] ?: 0) + 1
+        }
     }
 
     val preferredOrder = preferredLanguages.mapNotNull { it.toPreferredSubtitleKey() }.distinct()
@@ -85,7 +140,7 @@ internal fun buildSubtitleLanguageItems(
             preferredKeys.isEmpty() ||
             entry.key in preferredKeys ||
             entry.key == selectedLanguageKey ||
-            entry.key == SubtitleUnknownLanguageKey
+            (entry.key == SubtitleUnknownLanguageKey && hasBuiltInUnknown)
     }
     val sortedEntries = visibleEntries.sortedWith(
         compareBy<Map.Entry<String, Int>>(
@@ -94,8 +149,8 @@ internal fun buildSubtitleLanguageItems(
         ),
     )
 
-    return listOf(SubtitleLanguageItem(SubtitleOffLanguageKey, 0)) +
-        sortedEntries.map { SubtitleLanguageItem(it.key, it.value) }
+    return listOf(SubtitleLanguageItem(SubtitleOffLanguageKey, 0, 0)) +
+        sortedEntries.map { SubtitleLanguageItem(it.key, it.value, shownCounts[it.key] ?: it.value) }
 }
 
 internal fun buildSubtitleSelectionOptions(
