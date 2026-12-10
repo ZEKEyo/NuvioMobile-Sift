@@ -582,6 +582,7 @@ final class MPVPlayerViewController: UIViewController {
         // FFmpeg recreates it at the next frames; keep hardware decoding meanwhile.
         checkError(mpv_set_option_string(mpv, "hwdec-software-fallback", "300"))
         checkError(mpv_set_option_string(mpv, "ao", Self.defaultAudioOutput))
+        checkError(mpv_set_option_string(mpv, "audio-buffer", "0.05"))
         checkError(mpv_set_option_string(mpv, "audio-channels", "auto"))
         checkError(mpv_set_option_string(mpv, "audio-fallback-to-null", "yes"))
         checkError(mpv_set_option_string(mpv, "vulkan-swap-mode", "fifo"))
@@ -903,7 +904,7 @@ final class MPVPlayerViewController: UIViewController {
     private func startSiftMuteTimerIfNeeded() {
         guard siftMuteTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
-        timer.schedule(deadline: .now(), repeating: .milliseconds(15), leeway: .milliseconds(5))
+        timer.schedule(deadline: .now(), repeating: .milliseconds(10), leeway: .milliseconds(2))
         timer.setEventHandler { [weak self] in
             self?.tickSiftMuteSchedule()
         }
@@ -931,7 +932,9 @@ final class MPVPlayerViewController: UIViewController {
             }
             return
         }
-        let posMs = Int64(max(getDouble("time-pos"), 0) * 1000.0)
+        let audioPts = getDouble("audio-pts")
+        let clockSec = audioPts > 0.0 ? audioPts : getDouble("time-pos")
+        let posMs = Int64(max(clockSec, 0.0) * 1000.0)
         var lo = 0
         var hi = pairCount - 1
         var shouldMute = false

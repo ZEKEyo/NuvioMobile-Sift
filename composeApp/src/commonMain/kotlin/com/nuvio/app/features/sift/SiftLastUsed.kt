@@ -15,6 +15,7 @@ object SiftLastUsed {
         val addon: String,
         val text: String,
         val language: String? = null,
+        val bingeGroup: String? = null,
     )
 
     private const val SOURCE_PREFIX = "sift_last_source_"
@@ -25,10 +26,10 @@ object SiftLastUsed {
     @Volatile
     var currentShowKey: String? = null
 
-    fun rememberSource(showKey: String?, addon: String, text: String) {
+    fun rememberSource(showKey: String?, addon: String, text: String, bingeGroup: String? = null) {
         SiftPreferencesRepository.ensureLoaded()
         if (!SiftPreferencesRepository.lastUsed.value || showKey.isNullOrBlank()) return
-        put(SOURCE_PREFIX + showKey, Entry(addon, text))
+        put(SOURCE_PREFIX + showKey, Entry(addon, text, bingeGroup = bingeGroup?.takeIf { it.isNotBlank() }))
     }
 
     fun source(showKey: String?): Entry? {

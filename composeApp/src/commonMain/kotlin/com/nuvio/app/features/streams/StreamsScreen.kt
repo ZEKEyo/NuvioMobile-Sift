@@ -262,7 +262,12 @@ fun StreamsScreen(
         )
     }
     val onSiftStreamSelected: (StreamItem, Long?, Float?) -> Unit = { stream, positionMs, progressFraction ->
-        SiftLastUsed.rememberSource(siftShowKey, stream.addonName, SiftStreamOrdering.streamText(stream))
+        SiftLastUsed.rememberSource(
+            showKey = siftShowKey,
+            addon = stream.addonName,
+            text = SiftStreamOrdering.streamText(stream),
+            bingeGroup = stream.behaviorHints.bingeGroup,
+        )
         DubtitleStatus.sourceName = stream.behaviorHints.filename ?: stream.title ?: stream.name
         DubtitleStatus.episode = episodeNumber
         onStreamSelected(stream, positionMs, progressFraction)

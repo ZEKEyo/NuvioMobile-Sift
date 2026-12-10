@@ -3,10 +3,13 @@ package com.nuvio.app.features.settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.features.audiosync.SubtitleSyncStatus
 import com.nuvio.app.features.audiosync.ensureAudioSyncInitialized
+import com.nuvio.app.features.sift.SiftDiagnostics
 import com.nuvio.app.features.sift.SiftPreferencesRepository
 
 @Composable
@@ -20,6 +23,7 @@ internal fun SiftPlaybackSettingsRows(
         SiftPreferencesRepository.settings
     }.collectAsStateWithLifecycle()
     val model by SubtitleSyncStatus.speechModel.collectAsStateWithLifecycle()
+    val clipboard = LocalClipboardManager.current
 
     SettingsNavigationRow(
         title = "Use recommended settings (Nuvio Sift)",
@@ -158,10 +162,23 @@ internal fun SiftPlaybackSettingsRows(
 
     SettingsSwitchRow(
         title = "Remember last used source and subtitle (Nuvio Sift)",
-        description = "For each show, floats the release and subtitle you picked last episode to the top, marked \"Last used\".",
+        description = "For each show, floats the release and subtitle you picked last episode to the top, marked \"LAST USED\".",
         checked = settings.lastUsed,
         enabled = enabled,
         isTablet = isTablet,
         onCheckedChange = SiftPreferencesRepository::setLastUsed,
+    )
+    SettingsGroupDivider(isTablet = isTablet)
+
+    SettingsNavigationRow(
+        title = "Copy Sift diagnostics (Nuvio Sift)",
+        description = "Copies a short log of recent audio tracks, dubtitle scores, and swear mute timings to your clipboard for troubleshooting.",
+        enabled = enabled,
+        isTablet = isTablet,
+        trailingContent = { ValueBox(text = "Copy") },
+        onClick = {
+            clipboard.setText(AnnotatedString(SiftDiagnostics.dump()))
+            NuvioToastController.show("Sift diagnostics copied to clipboard")
+        },
     )
 }

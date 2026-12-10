@@ -63,8 +63,26 @@ All three are on Android TV (with Scene skipping planned). **The iPhone app now 
     - `SubtitleStylePanel.kt` includes in-player quick toggles for Remove Profanity, Mute Swears, and Listen to the audio.
   - **Verification:** `SiftEngineTest`, `DubtitleScorerTest`, `LastUsedAndEpisodeMatcherTest`, `SiftMuteTest`, `ProfanityMatcherTest`, and `StreamBadge*` all compiled and passed locally via `.\gradlew.bat :composeApp:testAndroidHostTest`. All modified `iosMain` and Swift files audited line-by-line (iOS Kotlin/Native compilation runs on GitHub Actions `xcode-27`).
 
+- **Batched locally, NOT pushed yet (ready for `ios-sift-10` after owner review & `"push"`):**
+  - **Dubtitles overhaul (speed, accuracy & corner progress meter):**
+    - Added on-screen corner `DubtitleMeter` overlay in `PlayerScreenRuntimeUi.kt` (`"Finding dubtitle… XX%"` progress bar -> result for 6 s -> fades out).
+    - Added fast scattered 4-spot audio sampling across the episode (16%, 36%, 56%, 74%) in `SiftAudioListener.kt` so anime opening songs (0:00–1:30) no longer stall dubtitle detection.
+    - Fixed untagged `"und"` / `"unknown"` audio tracks being rejected as non-English (`isEnglishOrUnknownAudio`).
+    - Switched addon subtitle downloads in `SiftDubtitleCoordinator.kt` to parallel (up to 5 concurrent, 6 s per-request timeout) with progressive live `%` publishing as each subtitle finishes.
+  - **Last Used badge + Anime Dub & Quality ordering:**
+    - Fixed invisible `"LAST USED"` badge in `SiftStreamOrdering.kt` by setting `tagStyle = USENET_BADGE_STYLE_LABEL` (`"label"`) required by `StreamCard.kt`, and added `bingeGroup` matching (`+6`) in `LastUsedMatcher.kt` / `SiftLastUsed.kt`.
+    - Filtered out non-English-only foreign dubs (Spanish/Latino, French/VF, German, Italian, Russian, Hindi, Portuguese, etc.) so they sink to the bottom instead of floating as English dubs.
+    - Added `qualityScore` tie-breaker (4K/1080p/720p, Remux/BluRay/WEB-DL, HDR/DV, cached debrid) right below Last Used and English Dual Audio / Dub tiers.
+  - **Word-exact muting precision & gap fixes:**
+    - Reduced mpv `audio-buffer` to `0.05` (50 ms) in `MPVPlayerBridge.swift`, switched mute timer to 10 ms polling against mpv's `audio-pts` clock, and tightened default un-snapped lead padding from 120 ms to 85 ms.
+    - Closed listener gaps by advancing `coveredUntilUs` only to actual decoded PCM timestamps (with 2 s window overlap), waiting for mpv file-open before opening FFmpeg spots, resetting listener on Dual Audio track switches, syncing `sub-delay` into `SiftEngine`, and resolving cues as soon as `c.startUs <= last`.
+  - **In-app diagnostics & Sift version stamp:**
+    - Added `SiftDiagnostics` ring buffer + **"Copy Sift diagnostics"** button in **Settings → Playback → Subtitles** so iPhone runtime logs can be copied in one tap.
+    - Added `SIFT_BUILD` and `SIFT_COMMIT` to `AppVersionConfig` (stamped in `.github/workflows/sift-ios-build.yml` via `local.properties` + env vars), shown in **Settings → About** (matching Android TV: `Nuvio Sift fork of Nuvio ...` + `Sift version: build N · <sha>`) and stamped at the top of copied diagnostics.
+  - **Verification:** All new & existing unit tests pass via `.\gradlew.bat :composeApp:testAndroidHostTest`, and `git diff composeApp/src/iosMain/ iosApp/` audited line-by-line with zero new C/Swift interop symbols.
+
 ## Next priorities, in order
-1. **Test `ios-sift-9` on iPhone:** download the English speech model in Settings → Playback → Subtitles, tap **Use recommended settings (Nuvio Sift)**, and test word-exact muting, dubtitles, anime dub ordering, and Last used.
+1. **Review & push batched fixes** when the owner says `"push"` -> builds `ios-sift-10`, then re-test on iPhone 17 Pro.
 2. **Deeper cleanup & optimization pass** across both `NuvioMobile-Sift` and `NuvioTV-Sift`.
 3. **Optional:** mirror iPhone releases to NuvioTV-Sift's releases page (needs a PAT secret from the owner).
 

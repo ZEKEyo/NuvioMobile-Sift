@@ -18,13 +18,17 @@ import kotlinx.atomicfu.atomic
 
 /**
  * Listens ahead of playback on a background thread using Nuvio's spot audio decoder, Silero VAD,
- * and shared on-device sherpa-onnx speech recogniser. Feeds heard words and speech bursts into
- * [SiftEngine] (for word-exact swear muting) and optionally to [onHeardWords] (for dubtitles).
+ * and shared on-device sherpa-onnx speech recogniser.
  *
- * - Guided mode (addon subtitles loaded, listen-all off, dubtitle hunt inactive): only reads
+ * - **Fast dubtitle spot pass:** When dubtitle matching wants audio, samples 4 short dialogue
+ *   spots scattered across the episode (15%, 35%, 55%, 75%) in one FFmpeg session, skipping
+ *   opening theme songs and credits so `%` matches appear in seconds without skewing Sift's
+ *   playhead look-ahead state.
+ * - **Guided mode:** When addon subtitles are loaded and Listen to everything is off, reads only
  *   coalesced short audio windows around upcoming flagged swear cues.
- * - Continuous mode (listen-all on, built-in/no subtitles, or dubtitle hunt active): reads
- *   rolling 25 s windows staying 18-40 s ahead of the playhead.
+ * - **Continuous mode:** When Listen to everything is on (or built-in/no subtitles), reads
+ *   overlapping 25 s rolling windows advancing only to the actual decoded PCM timestamp so early
+ *   EOF or seek misses never leave unmonitored gaps.
  */
 internal class SiftAudioListener(
     private val engine: SiftEngine,
@@ -34,6 +38,8 @@ internal class SiftAudioListener(
     private val sourceHeaders: Map<String, String>,
     private val selectedAudioLanguage: () -> String?,
     private val isPlaying: () -> Boolean,
+    private val isOpening: () -> Boolean = { false },
+    private val durationMs: () -> Long = { 0L },
     private val wantsDubtitleAudio: () -> Boolean = { false },
     private val onHeardWords: (List<HeardWord>) -> Unit = {},
     private val log: (String) -> Unit = {},
@@ -48,6 +54,7 @@ internal class SiftAudioListener(
     private val started = atomic(false)
     private val released = atomic(false)
     private val seekGeneration = atomic(0)
+    private val dubtitleSpotsSampled = atomic(false)
 
     fun start() {
         if (!started.compareAndSet(expect = false, update = true)) return
@@ -57,6 +64,14 @@ internal class SiftAudioListener(
     fun onSeek(positionUs: Long) {
         playheadUs = positionUs
         coveredUntilUs = -1L
+        seekGeneration.incrementAndGet()
+    }
+
+    /** Called when mpv selects or changes the active audio track (e.g. Japanese -> English on Dual Audio). */
+    fun onAudioTrackChanged(positionUs: Long) {
+        playheadUs = positionUs
+        coveredUntilUs = -1L
+        dubtitleSpotsSampled.value = false
         seekGeneration.incrementAndGet()
     }
 
@@ -72,10 +87,19 @@ internal class SiftAudioListener(
         var analyzer: SpeechAnalyzer? = null
         var segmenter: SpeechSegmenter? = null
         var vadUnavailable = false
+        var feedToSiftEngine = true
         var lastGen = seekGeneration.value
         var consecutiveFailures = 0
 
         try {
+            // Let mpv finish opening the file & applying preferred audio language first so we open
+            // the right audio track on Dual Audio streams.
+            var openWaitMs = 0L
+            while (!released.value && isOpening() && openWaitMs < 4_000L) {
+                siftSleepMs(150L)
+                openWaitMs += 150L
+            }
+
             while (!released.value) {
                 val gen = seekGeneration.value
                 if (gen != lastGen) {
@@ -108,6 +132,7 @@ internal class SiftAudioListener(
                         siftSleepMs(1_000L)
                         continue
                     }
+                    SiftDiagnostics.record("Listener", "speech recogniser acquired (lang=${selectedAudioLanguage() ?: "auto"})")
                     log("Sift speech recogniser acquired")
                 }
 
@@ -115,12 +140,18 @@ internal class SiftAudioListener(
                     val weights = runCatching { SileroVadBundle.load() }.getOrNull()
                     if (weights == null) {
                         vadUnavailable = true
+                        SiftDiagnostics.record("Listener", "Silero VAD weights unavailable")
                         log("Silero VAD weights unavailable")
                         return
                     }
                     val activeRecognizer = recognizer
                     val seg = SpeechSegmenter { startFrame, samples ->
-                        processSegment(startFrame, samples, activeRecognizer)
+                        processSegment(
+                            startFrame = startFrame,
+                            samples = samples,
+                            recognizer = activeRecognizer,
+                            forSiftEngine = feedToSiftEngine,
+                        )
                     }
                     val an = SpeechAnalyzer(SileroVad(weights), SpeechTimeline()).apply {
                         chunkListener = seg
@@ -132,8 +163,35 @@ internal class SiftAudioListener(
                 val an = analyzer ?: return
                 val seg = segmenter ?: return
 
+                // Priority 1: Fast scattered dubtitle spot sampling once per audio track so anime
+                // opening songs never stall dubtitle matching for 90+ seconds.
+                if (needDubtitle && dubtitleSpotsSampled.compareAndSet(expect = false, update = true)) {
+                    val spots = planDubtitleSpots(durationMs())
+                    SiftDiagnostics.record(
+                        "Listener",
+                        "sampling ${spots.size} dubtitle spots at ${spots.joinToString { "${it / 1000}s" }} (lang=${selectedAudioLanguage() ?: "auto"})",
+                    )
+                    feedToSiftEngine = false
+                    readSpots(
+                        spotsMs = spots,
+                        spotMs = DUBTITLE_SPOT_MS,
+                        gen = gen,
+                        analyzer = an,
+                        segmenter = seg,
+                        stopEarly = { !wantsDubtitleAudio() },
+                    )
+                    feedToSiftEngine = true
+                    analyzer.reset()
+                    continue
+                }
+
+                if (!needSift && !wantsDubtitleAudio()) {
+                    siftSleepMs(250L)
+                    continue
+                }
+
                 val nowUs = playheadUs
-                val guided = engine.cuesKnown() && !engine.isListenAll() && !needDubtitle
+                val guided = engine.cuesKnown() && !engine.isListenAll() && !wantsDubtitleAudio()
                 if (guided) {
                     val scanFrom = max(max(0L, nowUs - 1_000_000L), coveredUntilUs)
                     val scanTo = nowUs + GUIDED_LOOKAHEAD_US
@@ -152,19 +210,19 @@ internal class SiftAudioListener(
                     for ((winStartUs, winEndUs) in windows) {
                         if (released.value || seekGeneration.value != gen) break
                         val spotMs = ((winEndUs - winStartUs) / 1_000L).coerceIn(3_000L, MAX_GUIDED_SPOT_MS)
-                        val ok = readWindow(
-                            startMs = winStartUs / 1_000L,
+                        val maxDecodedUs = readSpots(
+                            spotsMs = listOf(winStartUs / 1_000L),
                             spotMs = spotMs,
                             gen = gen,
                             analyzer = an,
                             segmenter = seg,
                         )
-                        if (!ok) {
+                        if (maxDecodedUs < 0L) {
                             anyFailed = true
                             break
                         }
                         if (seekGeneration.value == gen) {
-                            coveredUntilUs = max(coveredUntilUs, winStartUs + spotMs * 1_000L)
+                            coveredUntilUs = max(coveredUntilUs, max(maxDecodedUs, winEndUs - 500_000L))
                         }
                     }
                     if (anyFailed && !released.value && seekGeneration.value == gen) {
@@ -176,21 +234,28 @@ internal class SiftAudioListener(
                 } else {
                     val aheadLimit = if (isPlaying()) CONTINUOUS_AHEAD_US else PAUSED_AHEAD_US
                     if (coveredUntilUs >= nowUs + aheadLimit) {
-                        siftSleepMs(250L)
+                        siftSleepMs(200L)
                         continue
                     }
-                    val startUs = max(0L, max(nowUs - 1_000_000L, coveredUntilUs - 500_000L))
-                    val ok = readWindow(
-                        startMs = startUs / 1_000L,
+                    // Overlap by 2 s so VAD warm-up and window boundaries never slice through a swear.
+                    val startUs = max(0L, max(nowUs - 1_500_000L, coveredUntilUs - WINDOW_OVERLAP_US))
+                    val maxDecodedUs = readSpots(
+                        spotsMs = listOf(startUs / 1_000L),
                         spotMs = CONTINUOUS_SPOT_MS,
                         gen = gen,
                         analyzer = an,
                         segmenter = seg,
                     )
                     if (released.value || seekGeneration.value != gen) continue
-                    if (ok) {
+                    if (maxDecodedUs >= 0L) {
                         consecutiveFailures = 0
-                        coveredUntilUs = max(coveredUntilUs, startUs + CONTINUOUS_SPOT_MS * 1_000L)
+                        // Advance only to the actual decoded PCM timestamp (with a small floor so EOF doesn't spin).
+                        val advanced = if (maxDecodedUs > startUs + 2_000_000L) {
+                            maxDecodedUs
+                        } else {
+                            startUs + CONTINUOUS_SPOT_MS * 1_000L
+                        }
+                        coveredUntilUs = max(coveredUntilUs, advanced)
                     } else {
                         consecutiveFailures++
                         siftSleepMs(1_500L)
@@ -204,18 +269,24 @@ internal class SiftAudioListener(
         }
     }
 
-    private fun readWindow(
-        startMs: Long,
+    /**
+     * Reads [spotsMs] (each up to [spotMs]) through [reader], returning the highest PCM timestamp
+     * actually delivered in microseconds, or `-1L` on read failure.
+     */
+    private fun readSpots(
+        spotsMs: List<Long>,
         spotMs: Long,
         gen: Int,
         analyzer: SpeechAnalyzer,
         segmenter: SpeechSegmenter,
-    ): Boolean {
+        stopEarly: () -> Boolean = { false },
+    ): Long {
         analyzer.reset()
+        var maxPcmEndUs = 0L
         val request = AudioSyncSpotRequest(
             url = sourceUrl,
             headers = sourceHeaders,
-            spotsMs = listOf(startMs),
+            spotsMs = spotsMs,
             spotMs = spotMs,
             targetBytes = MAX_WINDOW_BYTES,
             maxBytes = MAX_WINDOW_BYTES,
@@ -227,10 +298,14 @@ internal class SiftAudioListener(
                 request,
                 object : AudioSyncSpotSink {
                     override fun isCancelled(): Boolean =
-                        released.value || seekGeneration.value != gen
+                        released.value || seekGeneration.value != gen || stopEarly()
 
                     override fun onPcm(samples: FloatArray, count: Int, sampleRate: Int, timeUs: Long) {
-                        if (released.value || seekGeneration.value != gen) return
+                        if (released.value || seekGeneration.value != gen || stopEarly()) return
+                        if (sampleRate > 0 && count > 0) {
+                            val endUs = timeUs + count.toLong() * 1_000_000L / sampleRate
+                            if (endUs > maxPcmEndUs) maxPcmEndUs = endUs
+                        }
                         analyzer.accept(samples, count, sampleRate, timeUs)
                     }
 
@@ -240,35 +315,48 @@ internal class SiftAudioListener(
                 },
             )
         }.getOrElse { error ->
+            SiftDiagnostics.record("Listener", "spot read exception: ${error.message}")
             log("Sift audio spot read failed: ${error.message}")
-            return false
+            return -1L
         }
         segmenter.flush()
         if (result.failure != null && result.sampled == 0) {
+            SiftDiagnostics.record("Listener", "spot read failed: ${result.failure}")
             log("Sift audio spot read failed: ${result.failure}")
-            return false
+            return -1L
         }
-        return true
+        return maxPcmEndUs
     }
 
-    private fun processSegment(startFrame: Int, samples: FloatArray, recognizer: SpeechToText) {
+    private fun processSegment(
+        startFrame: Int,
+        samples: FloatArray,
+        recognizer: SpeechToText,
+        forSiftEngine: Boolean,
+    ) {
         if (released.value || samples.isEmpty()) return
         val startUs = startFrame.toLong() * SpeechTimeline.FRAME_DURATION_US
         val endUs = startUs + samples.size.toLong() * 1_000_000L / SileroVad.SAMPLE_RATE
-        if (endUs < playheadUs - 2_000_000L) return
-        val wantsForSift = engine.wantsSpeech(startUs, endUs)
-        val wantsForDubtitle = wantsDubtitleAudio()
-        if (!wantsForSift && !wantsForDubtitle) return
+        if (forSiftEngine) {
+            if (endUs < playheadUs - 2_000_000L) return
+            val wantsForSift = engine.wantsSpeech(startUs, endUs)
+            val wantsForDubtitle = wantsDubtitleAudio()
+            if (!wantsForSift && !wantsForDubtitle) return
+        } else if (!wantsDubtitleAudio()) {
+            return
+        }
 
         val words = runCatching { recognizer.transcribe(samples) }.getOrElse { error ->
             log("Sift transcribe failed: ${error.message}")
             return
         }
         if (released.value) return
-        val bursts = SpeechBursts.find(samples, SileroVad.SAMPLE_RATE, startUs)
-        engine.onBursts(bursts)
         val heardWords = SiftWordTiming.toHeardWords(startUs, samples, words, engine.matcher())
-        engine.onHeard(heardWords)
+        if (forSiftEngine) {
+            val bursts = SpeechBursts.find(samples, SileroVad.SAMPLE_RATE, startUs)
+            engine.onBursts(bursts)
+            engine.onHeard(heardWords)
+        }
         if (heardWords.isNotEmpty()) {
             onHeardWords(heardWords)
         }
@@ -276,14 +364,30 @@ internal class SiftAudioListener(
 
     companion object {
         private const val GUIDED_LOOKAHEAD_US = 90_000_000L
-        private const val CUE_MARGIN_US = 1_800_000L
+        private const val CUE_MARGIN_US = 2_000_000L
         private const val MERGE_GAP_US = 8_000_000L
         private const val MAX_GUIDED_SPOT_MS = 35_000L
         private const val CONTINUOUS_SPOT_MS = 25_000L
-        private const val CONTINUOUS_AHEAD_US = 20_000_000L
-        private const val PAUSED_AHEAD_US = 10_000_000L
+        private const val WINDOW_OVERLAP_US = 2_000_000L
+        private const val CONTINUOUS_AHEAD_US = 22_000_000L
+        private const val PAUSED_AHEAD_US = 12_000_000L
+        private const val DUBTITLE_SPOT_MS = 10_000L
         private const val MAX_WINDOW_BYTES = 10_000_000_000L
         private const val MAX_CONSECUTIVE_FAILURES = 4
+
+        /**
+         * Picks 4 dialogue-likely spots scattered across the video, skipping opening songs (0..12%)
+         * and ending credits (85%+).
+         */
+        internal fun planDubtitleSpots(durationMs: Long): List<Long> {
+            if (durationMs <= 60_000L) {
+                return listOf(150_000L, 360_000L, 600_000L, 840_000L)
+            }
+            val fractions = doubleArrayOf(0.16, 0.36, 0.56, 0.74)
+            return fractions
+                .map { f -> (durationMs * f).toLong().coerceIn(20_000L, (durationMs - 15_000L).coerceAtLeast(20_000L)) }
+                .distinct()
+        }
 
         internal fun coalesceCueWindows(
             cues: List<CleanCue>,

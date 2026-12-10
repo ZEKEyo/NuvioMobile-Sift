@@ -123,11 +123,14 @@ internal fun LazyListScope.settingsFooterContent(isTablet: Boolean) {
                 textAlign = TextAlign.Center,
             )
             Text(
-                text = stringResource(
-                    Res.string.compose_about_version_format,
-                    AppVersionConfig.VERSION_NAME,
-                    AppVersionConfig.VERSION_CODE,
-                ),
+                text = "Nuvio Sift fork of Nuvio ${AppVersionConfig.VERSION_NAME} (build ${AppVersionConfig.VERSION_CODE})",
+                modifier = Modifier.fillMaxWidth(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = "Sift version: build ${AppVersionConfig.SIFT_BUILD} · ${AppVersionConfig.SIFT_COMMIT.take(7)}",
                 modifier = Modifier.fillMaxWidth(),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

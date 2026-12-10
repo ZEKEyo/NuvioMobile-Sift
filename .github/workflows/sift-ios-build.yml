@@ -80,17 +80,22 @@ jobs:
         # Sign-in uses Nuvio's official server with its public ("publishable") app key, like the TV app.
         run: |
           if [ -f local.example.properties ]; then cp local.example.properties local.properties; else touch local.properties; fi
-          sed -i '' -E '/^[[:space:]]*(NUVIO_SUPABASE_URL|NUVIO_SUPABASE_ANON_KEY)[[:space:]]*=/d' local.properties
+          sed -i '' -E '/^[[:space:]]*(NUVIO_SUPABASE_URL|NUVIO_SUPABASE_ANON_KEY|SIFT_BUILD|SIFT_COMMIT)[[:space:]]*=/d' local.properties
           {
             echo ""
             echo "NUVIO_SUPABASE_URL=https://api.nuvio.tv"
             echo "NUVIO_SUPABASE_ANON_KEY=sb_publishable_1Clq8rlTVACkdcZuqr6_AD__xUUC_EN"
+            echo "SIFT_BUILD=${{ github.run_number }}"
+            echo "SIFT_COMMIT=${{ github.sha }}"
           } >> local.properties
 
       - name: Prepare iOS dependencies
         run: ./scripts/prepare-ios-dependencies.sh
 
       - name: Build unsigned IPA
+        env:
+          SIFT_BUILD: ${{ github.run_number }}
+          SIFT_COMMIT: ${{ github.sha }}
         run: ./scripts/build-ios-ipa.sh
 
       - name: Publish release and SideStore source

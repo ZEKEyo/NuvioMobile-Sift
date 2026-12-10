@@ -38,6 +38,7 @@ import com.nuvio.app.features.autosync.AutomaticSubtitleSync
 import com.nuvio.app.features.autosync.IosAutoSyncMpvPlatform
 import com.nuvio.app.features.sift.CleanCue
 import com.nuvio.app.features.sift.SiftAudioListener
+import com.nuvio.app.features.sift.SiftDiagnostics
 import com.nuvio.app.features.sift.SiftEngine
 import com.nuvio.app.features.sift.SiftMute
 import com.nuvio.app.features.sift.SiftPreferencesRepository
@@ -128,7 +129,10 @@ actual fun PlatformPlayerSurface(
     val sanitizedSourceHeaders = remember(sourceHeaders) { sanitizePlaybackHeaders(sourceHeaders) }
     val siftEngine = remember(sourceUrl) {
         SiftEngine().apply {
-            logger = { msg -> Logger.d(TAG) { "[Sift] $msg" } }
+            logger = { msg ->
+                SiftDiagnostics.record("Engine", msg)
+                Logger.d(TAG) { "[Sift] $msg" }
+            }
         }
     }
 
@@ -203,6 +207,8 @@ actual fun PlatformPlayerSurface(
                 sourceHeaders = sanitizedSourceHeaders,
                 selectedAudioLanguage = { bridge.selectedAudioLanguage() },
                 isPlaying = { bridge.getIsPlaying() },
+                isOpening = { bridge.getIsOpening() },
+                durationMs = { bridge.getDurationMs() },
                 wantsDubtitleAudio = { dubtitleCoordinator.wantsAudio() },
                 onHeardWords = { words -> dubtitleCoordinator.onHeardWords(words) },
                 log = { msg -> Logger.d(TAG) { "[SiftListener] $msg" } },
@@ -381,12 +387,15 @@ actual fun PlatformPlayerSurface(
                 if (trackId != null) {
                     bridge.selectAudioTrack(trackId)
                     val posUs = bridge.getPositionMs().coerceAtLeast(0L) * 1_000L
-                    siftAudioListener?.onSeek(posUs)
+                    siftEngine.onSeek(posUs)
+                    siftAudioListener?.onAudioTrackChanged(posUs)
                 }
             }
 
             override fun applyAudioLanguagePreferences(languages: List<String>) {
                 bridge.applyAudioLanguagePreferences(languages)
+                val posUs = bridge.getPositionMs().coerceAtLeast(0L) * 1_000L
+                siftAudioListener?.onAudioTrackChanged(posUs)
             }
 
             override suspend fun getMediaInfo(): PlayerMediaInfo =
@@ -520,7 +529,9 @@ actual fun PlatformPlayerSurface(
             }
 
             override fun setSubtitleDelayMs(delayMs: Int) {
-                bridge.setSubtitleDelayMs(delayMs.coerceIn(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS))
+                val clamped = delayMs.coerceIn(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS)
+                siftEngine.setSubtitleDelayMs(clamped)
+                bridge.setSubtitleDelayMs(clamped)
             }
 
             override val supportsAssStyleCustomization = true
@@ -678,6 +689,7 @@ actual fun PlatformPlayerSurface(
         var lastReportedError: String? = null
         var lastPosMs = -1L
         var lastScheduleVersion = -1L
+        var lastAudioTrackKey: String? = null
         while (isActive) {
             val isLoading = bridge.getIsLoading()
             val isOpening = bridge.getIsOpening()
@@ -709,8 +721,18 @@ actual fun PlatformPlayerSurface(
             lastPosMs = positionMs
             siftAudioListener?.playheadUs = posUs
 
+            val audioTrackKey = bridge.selectedAudioTrackKey()
             val audioLang = bridge.selectedAudioLanguage()
-            dubtitleCoordinator.isEnglishAudio = audioLang == null || SiftDubtitleCoordinator.isEnglishLanguage(audioLang)
+            if (audioTrackKey != null && audioTrackKey != lastAudioTrackKey) {
+                val changedAfterStart = lastAudioTrackKey != null
+                lastAudioTrackKey = audioTrackKey
+                SiftDiagnostics.record("Player", "audio track -> $audioTrackKey (lang=${audioLang ?: "none"})")
+                if (changedAfterStart) {
+                    siftEngine.onSeek(posUs)
+                    siftAudioListener?.onAudioTrackChanged(posUs)
+                }
+            }
+            dubtitleCoordinator.isEnglishAudio = SiftDubtitleCoordinator.isEnglishOrUnknownAudio(audioLang)
 
             val settingsNow = latestSiftSettings.value
             if (settingsNow.removeProfanity && settingsNow.muteSwears) {
@@ -823,6 +845,11 @@ private fun NuvioPlayerBridge.selectedAudioLanguage(): String? =
         .firstOrNull { isAudioTrackSelected(it) }
         ?.let { getAudioTrackLang(it) }
         ?.takeIf { it.isNotBlank() }
+
+private fun NuvioPlayerBridge.selectedAudioTrackKey(): String? =
+    (0 until getAudioTrackCount())
+        .firstOrNull { isAudioTrackSelected(it) }
+        ?.let { "${getAudioTrackId(it)}:${getAudioTrackLang(it)}" }
 
 private fun NuvioPlayerBridge.applyIosVideoOutputSettings(settings: PlayerSettingsUiState) {
     configureAudioOutput(audioOutput = settings.iosAudioOutputMode.mpvValue)

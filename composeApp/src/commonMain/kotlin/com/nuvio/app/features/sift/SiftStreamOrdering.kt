@@ -2,22 +2,45 @@ package com.nuvio.app.features.sift
 
 import com.nuvio.app.features.streams.AddonStreamGroup
 import com.nuvio.app.features.streams.StreamBadge
+import com.nuvio.app.features.streams.StreamDebridCacheState
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamsUiState
+import com.nuvio.app.features.usenet.USENET_BADGE_STYLE_LABEL
 
 /**
- * Nuvio Sift: stream ordering for anime dub sources and remembered "Last used" sources.
+ * Nuvio Sift: stream ordering for anime English dub sources, remembered "Last used" sources,
+ * foreign-language-only sink-down, and quality ordering right underneath.
+ *
  * Uses pure linear scans (zero recursive regexes) so it is fast and safe on iOS Kotlin/Native.
  */
 object SiftStreamOrdering {
     private val LAST_USED_BADGE = StreamBadge(
-        name = "Last used",
+        name = "LAST USED",
         tagColor = "#2E7D32",
+        tagStyle = USENET_BADGE_STYLE_LABEL,
         textColor = "#FFFFFF",
     )
 
     private val STREAMING_SERVICES = arrayOf(
         "hulu", "hu", "funi", "funimation", "amzn", "nf", "netflix", "dsnp", "hidive", "hidi",
+    )
+
+    /** Explicit non-English language tags that indicate a foreign-only dub/release when English is not mentioned. */
+    private val FOREIGN_LANG_WORDS = arrayOf(
+        "latino", "castellano", "espanol", "español", "spanish", "esp", "lat", "cast",
+        "vostfr", "french", "francais", "français", "vf", "vf2", "vff", "vfq",
+        "german", "deutsch", "ger",
+        "italian", "italiano", "ita",
+        "russian", "rus",
+        "hindi", "hin",
+        "portuguese", "dublado", "ptbr", "pt-br",
+        "arabic", "ara",
+        "turkish", "tur",
+        "polish", "pol",
+        "korean", "kor",
+        "chinese", "chi",
+        "indonesian", "vietnamese", "thai",
+        "subtitulado",
     )
 
     fun streamText(stream: StreamItem): String =
@@ -30,9 +53,9 @@ object SiftStreamOrdering {
 
     /**
      * Scores a source for English dub preference:
-     * - `-1`: wrong show (e.g. Shippuden for Naruto) or wrong episode -> never floated
-     * - `0`: no English dub hint
-     * - `1+`: Dual Audio / Multi Audio / Dub (+1 English subs, +2 captioned web rip, +1 exact episode match)
+     * - `-1`: wrong show (e.g. Shippuden for Naruto), wrong episode, OR foreign-language-only audio (e.g. Spanish/French/Italian/Hindi dub with no English)
+     * - `0`: regular / neutral source (no English dub hint)
+     * - `1+`: English Dual Audio / English Dub (+1 English subs, +2 captioned web rip, +1 exact episode match)
      */
     fun dubScore(
         text: String,
@@ -43,7 +66,10 @@ object SiftStreamOrdering {
         val episodeMatch = SourceEpisodeMatcher.match(text, wantedTitle, wantedSeason, wantedEpisode)
         if (episodeMatch == SourceEpisodeMatcher.MISMATCH) return -1
         val lower = text.lowercase()
-        if (!hasDubHint(lower)) return 0
+        val hasEnglish = hasEnglishAudioHint(lower)
+        val hasForeign = hasForeignOnlyLanguageHint(lower, hasEnglish)
+        if (hasForeign) return -1
+        if (!hasEnglishDubHint(lower, hasEnglish)) return 0
         var score = 1
         if (hasEnglishSubHint(lower)) score += 1
         if (hasCaptionedWebRipHint(lower)) score += 2
@@ -59,8 +85,44 @@ object SiftStreamOrdering {
     ): Int = dubScore(streamText(stream), wantedTitle, wantedSeason, wantedEpisode)
 
     /**
-     * Applies Sift dub-source ordering (within each addon group) and floats the remembered
-     * "Last used" source for [showKey] to the front with a "Last used" badge.
+     * Quality rank used right below Last Used and Dub/Dual-Audio tiers (and to break ties within each tier):
+     * higher resolution, better source (Remux/BluRay/WEB-DL), HDR/DV/modern codecs, and cached debrid first.
+     */
+    fun qualityScore(stream: StreamItem): Int {
+        val lower = streamText(stream).lowercase()
+        var score = 0
+        if (stream.debridCacheStatus?.state == StreamDebridCacheState.CACHED) score += 15
+        score += when {
+            containsWord(lower, "2160p") || containsWord(lower, "4k") || containsWord(lower, "uhd") -> 40
+            containsWord(lower, "1080p") -> 30
+            containsWord(lower, "720p") -> 20
+            containsWord(lower, "576p") || containsWord(lower, "480p") -> 10
+            else -> 0
+        }
+        score += when {
+            containsWord(lower, "remux") || containsWord(lower, "bdremux") -> 12
+            containsWord(lower, "bluray") || containsWord(lower, "blu-ray") || containsWord(lower, "bdrip") -> 10
+            lower.contains("web-dl") || containsWord(lower, "webdl") -> 8
+            containsWord(lower, "webrip") || containsWord(lower, "web") -> 6
+            containsWord(lower, "hdtv") -> 3
+            containsWord(lower, "cam") || containsWord(lower, "hdcam") || containsWord(lower, "telesync") -> -20
+            else -> 0
+        }
+        if (containsWord(lower, "dv") || lower.contains("dolby vision") || containsWord(lower, "hdr") || containsWord(lower, "hdr10")) {
+            score += 4
+        }
+        if (containsWord(lower, "hevc") || containsWord(lower, "x265") || containsWord(lower, "h265") || containsWord(lower, "10bit") || containsWord(lower, "av1")) {
+            score += 2
+        }
+        return score
+    }
+
+    /**
+     * Applies Sift ordering:
+     * 1. Floats the remembered "Last used" source for [showKey] to the very top with a visible "LAST USED" badge.
+     * 2. Within each addon group, floats English Dual Audio / Dub / captioned web-rip sources first,
+     *    breaks ties by best quality, puts best-quality regular sources right underneath, and sinks
+     *    non-English-only foreign dubs and mismatched episodes/sequels to the bottom.
      */
     fun applyToUiState(
         uiState: StreamsUiState,
@@ -76,16 +138,19 @@ object SiftStreamOrdering {
 
         val lastEntry = if (rememberLastUsed) SiftLastUsed.source(showKey) else null
 
-        // Step 1: apply dub ordering within each addon group (stable sort keeps original ties intact)
         var groups = if (preferDubSources) {
             uiState.groups.map { group ->
                 if (group.streams.size <= 1) {
                     group
                 } else {
-                    val scores = group.streams.map { dubScore(it, wantedTitle, wantedSeason, wantedEpisode) }
-                    if (scores.any { it != 0 }) {
+                    val dubScores = group.streams.map { dubScore(it, wantedTitle, wantedSeason, wantedEpisode) }
+                    val qualityScores = group.streams.map { qualityScore(it) }
+                    if (dubScores.any { it != 0 } || qualityScores.any { it != qualityScores[0] }) {
                         val reordered = group.streams.indices
-                            .sortedByDescending { scores[it] }
+                            .sortedWith(
+                                compareByDescending<Int> { dubScores[it] }
+                                    .thenByDescending { qualityScores[it] },
+                            )
                             .map { group.streams[it] }
                         group.copy(streams = reordered)
                     } else {
@@ -97,7 +162,6 @@ object SiftStreamOrdering {
             uiState.groups
         }
 
-        // Step 2: find best "Last used" match across all groups (excluding mismatched episodes)
         if (lastEntry != null) {
             var bestGroupIdx = -1
             var bestStreamIdx = -1
@@ -113,7 +177,14 @@ object SiftStreamOrdering {
                     ) {
                         continue
                     }
-                    val sc = LastUsedMatcher.score(lastEntry.addon, lastEntry.text, stream.addonName, text)
+                    val sc = LastUsedMatcher.score(
+                        addonA = lastEntry.addon,
+                        textA = lastEntry.text,
+                        bingeGroupA = lastEntry.bingeGroup,
+                        addonB = stream.addonName,
+                        textB = text,
+                        bingeGroupB = stream.behaviorHints.bingeGroup,
+                    )
                     if (sc > bestScore) {
                         bestScore = sc
                         bestGroupIdx = gi
@@ -124,7 +195,7 @@ object SiftStreamOrdering {
             if (bestGroupIdx >= 0 && bestStreamIdx >= 0) {
                 val targetGroup = groups[bestGroupIdx]
                 val matched = targetGroup.streams[bestStreamIdx]
-                val badged = if (matched.badges.any { it.name.equals("Last used", ignoreCase = true) }) {
+                val badged = if (matched.badges.any { it.name.equals(LAST_USED_BADGE.name, ignoreCase = true) }) {
                     matched
                 } else {
                     matched.copy(badges = listOf(LAST_USED_BADGE) + matched.badges)
@@ -147,11 +218,31 @@ object SiftStreamOrdering {
         return uiState.copy(groups = groups)
     }
 
-    internal fun hasDubHint(lower: String): Boolean {
-        if (containsSeparatedPair(lower, "dual", "audio")) return true
-        if (containsSeparatedPair(lower, "multi", "audio")) return true
-        if (containsWord(lower, "dub") || containsWord(lower, "dubbed") || containsWord(lower, "dubs")) return true
+    internal fun hasEnglishAudioHint(lower: String): Boolean {
+        if (containsWord(lower, "english") || containsWord(lower, "eng")) return true
         if (containsPlusLang(lower, "eng", "jpn") || containsPlusLang(lower, "eng", "jap") || containsPlusLang(lower, "en", "ja")) return true
+        if (containsSeparatedPair(lower, "dual", "audio")) return true
+        return false
+    }
+
+    internal fun hasForeignOnlyLanguageHint(lower: String, hasEnglish: Boolean): Boolean {
+        if (hasEnglish) return false
+        for (tag in FOREIGN_LANG_WORDS) {
+            if (containsWord(lower, tag)) return true
+        }
+        return false
+    }
+
+    internal fun hasEnglishDubHint(lower: String, hasEnglish: Boolean): Boolean {
+        if (containsSeparatedPair(lower, "dual", "audio")) return true
+        if (containsPlusLang(lower, "eng", "jpn") || containsPlusLang(lower, "eng", "jap") || containsPlusLang(lower, "en", "ja")) return true
+        if (containsSeparatedPair(lower, "multi", "audio")) {
+            // Only float Multi Audio if not explicitly tagged foreign-only (already filtered above).
+            return true
+        }
+        if (containsWord(lower, "dub") || containsWord(lower, "dubbed") || containsWord(lower, "dubs")) {
+            return hasEnglish || !hasForeignOnlyLanguageHint(lower, false)
+        }
         return false
     }
 

@@ -38,6 +38,8 @@ class SiftEngine {
     @Volatile
     private var noisySafe: Boolean = true
 
+    private var rawCues: List<CleanCue>? = null
+    private var subtitleDelayUs: Long = 0L
     private var flagged: List<CleanCue> = emptyList()
     private var resolved: BooleanArray = BooleanArray(0)
     private var guessed: BooleanArray = BooleanArray(0)
@@ -86,23 +88,54 @@ class SiftEngine {
     /** The selected subtitle's lines are known in advance (`null` when not known, e.g. built-in). */
     fun setCues(cues: List<CleanCue>?) {
         synchronized(lock) {
-            if (cues == null) {
-                cuesKnownFlag = false
-                clearLineMutesLocked()
-                flagged = emptyList()
-                resolved = BooleanArray(0)
-                guessed = BooleanArray(0)
-                return
-            }
-            val f = cues
-                .filter { matcher.contains(it.text) || it.markerSpans.isNotEmpty() }
-                .sortedBy { it.startUs }
-            clearLineMutesLocked()
-            flagged = f
-            resolved = BooleanArray(f.size)
-            guessed = BooleanArray(f.size)
-            cuesKnownFlag = true
+            rawCues = cues
+            rebuildCuesLocked()
         }
+    }
+
+    /** Shifts loaded subtitle cue timestamps by [delayMs] (matching mpv's `sub-delay`). */
+    fun setSubtitleDelayMs(delayMs: Int) {
+        val nextUs = delayMs.toLong() * 1_000L
+        synchronized(lock) {
+            if (subtitleDelayUs == nextUs) return
+            subtitleDelayUs = nextUs
+            if (rawCues != null) rebuildCuesLocked()
+        }
+    }
+
+    private fun rebuildCuesLocked() {
+        val cues = rawCues
+        if (cues == null) {
+            cuesKnownFlag = false
+            clearLineMutesLocked()
+            flagged = emptyList()
+            resolved = BooleanArray(0)
+            guessed = BooleanArray(0)
+            return
+        }
+        val shift = subtitleDelayUs
+        val shifted = if (shift == 0L) {
+            cues
+        } else {
+            cues.map { c ->
+                val s = max(0L, c.startUs + shift)
+                val e = max(s + 1L, c.endUs + shift)
+                val spans = c.markerSpans.map { r ->
+                    val rs = max(0L, r.first + shift)
+                    val re = max(rs, r.last + shift)
+                    rs..re
+                }
+                CleanCue(s, e, c.text, spans)
+            }
+        }
+        val f = shifted
+            .filter { matcher.contains(it.text) || it.markerSpans.isNotEmpty() }
+            .sortedBy { it.startUs }
+        clearLineMutesLocked()
+        flagged = f
+        resolved = BooleanArray(f.size)
+        guessed = BooleanArray(f.size)
+        cuesKnownFlag = true
     }
 
     fun cuesKnown(): Boolean = synchronized(lock) { cuesKnownFlag }
@@ -200,7 +233,7 @@ class SiftEngine {
             }
             for (i in flagged.indices) {
                 val c = flagged[i]
-                if (!resolved[i] && c.endUs < last && c.endUs > lastPlayheadUs) {
+                if (!resolved[i] && c.startUs <= last && c.endUs > lastPlayheadUs) {
                     resolveLocked(i, force = false)
                 }
             }
@@ -319,6 +352,8 @@ class SiftEngine {
             heardByStart.clear()
             bursts.clear()
             schedule.clear()
+            rawCues = null
+            subtitleDelayUs = 0L
             flagged = emptyList()
             resolved = BooleanArray(0)
             guessed = BooleanArray(0)

@@ -28,9 +28,20 @@ object LastUsedMatcher {
      * @param addonB addon name of the candidate; textB its text
      * @return a score: addon +3, release group +4, resolution +2, each shared release word +1 (max 4)
      */
-    fun score(addonA: String?, textA: String?, addonB: String?, textB: String?): Int {
+    fun score(addonA: String?, textA: String?, addonB: String?, textB: String?): Int =
+        score(addonA, textA, null, addonB, textB, null)
+
+    fun score(
+        addonA: String?,
+        textA: String?,
+        bingeGroupA: String?,
+        addonB: String?,
+        textB: String?,
+        bingeGroupB: String?,
+    ): Int {
         var score = 0
         if (!addonA.isNullOrBlank() && addonA.equals(addonB, ignoreCase = true)) score += 3
+        if (!bingeGroupA.isNullOrBlank() && bingeGroupA.equals(bingeGroupB, ignoreCase = true)) score += 6
         val a = norm(textA)
         val b = norm(textB)
         val groupA = group(a)

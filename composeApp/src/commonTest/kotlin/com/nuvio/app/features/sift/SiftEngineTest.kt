@@ -154,4 +154,22 @@ class SiftEngineTest {
         assertTrue(windows[0].first <= 10_000_000L && windows[0].second >= 17_000_000L)
         assertTrue(windows[1].first <= 60_000_000L && windows[1].second >= 62_000_000L)
     }
+
+    @Test
+    fun subtitleDelayShiftsCueWindowsAndPlanDubtitleSpotsSkipsOpeningSong() {
+        val engine = SiftEngine()
+        engine.setOptions(matcher, listening = true, listenAll = false, padMs = 85L)
+        engine.setCues(listOf(CleanCue(10_000_000L, 12_000_000L, "What the fuck")))
+        engine.setSubtitleDelayMs(2_000) // shifted to [12s..14s]
+
+        val shifted = engine.upcomingFlaggedCues(11_500_000L, 15_000_000L)
+        assertEquals(1, shifted.size)
+        assertEquals(12_000_000L, shifted[0].startUs)
+
+        // Spots for a 24-minute anime episode must skip the 0..1:30 opening song and ending credits
+        val spots = SiftAudioListener.planDubtitleSpots(24L * 60_000L)
+        assertEquals(4, spots.size)
+        assertTrue(spots.first() >= 180_000L, "First spot should be past opening song, got ${spots.first()}ms")
+        assertTrue(spots.last() <= 21L * 60_000L, "Last spot should be before ending credits, got ${spots.last()}ms")
+    }
 }

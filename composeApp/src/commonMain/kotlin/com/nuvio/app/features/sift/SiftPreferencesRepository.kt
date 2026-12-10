@@ -25,7 +25,7 @@ data class SiftSettingsSnapshot(
             matcher = SiftPreferencesRepository.matcher(),
             listening = activeListen,
             listenAll = activeListen && listenToEverything,
-            padMs = 120L,
+            padMs = 85L,
         )
         engine.setNoisySafe(noisySceneWholeLine)
     }

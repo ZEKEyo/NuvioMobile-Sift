@@ -2,8 +2,10 @@ package com.nuvio.app.features.sift
 
 import com.nuvio.app.features.sift.dubtitle.DubtitleScorer
 import com.nuvio.app.features.sift.dubtitle.DubtitleStatus
+import com.nuvio.app.features.sift.dubtitle.SiftDubtitleCoordinator
 import kotlin.math.abs
 import kotlin.test.Test
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -58,5 +60,21 @@ class DubtitleScorerTest {
         val good = DubtitleStatus.nameMatch("Judas Naruto 12 Dubtitle")
         val poor = DubtitleStatus.nameMatch("Random Forced Signs")
         assertTrue(good > poor)
+    }
+
+    @Test
+    fun englishOrUnknownAudioAllowsUntaggedAndBlocksForeignTracks() {
+        assertTrue(SiftDubtitleCoordinator.isEnglishOrUnknownAudio(null))
+        assertTrue(SiftDubtitleCoordinator.isEnglishOrUnknownAudio(""))
+        assertTrue(SiftDubtitleCoordinator.isEnglishOrUnknownAudio("und"))
+        assertTrue(SiftDubtitleCoordinator.isEnglishOrUnknownAudio("unknown"))
+        assertTrue(SiftDubtitleCoordinator.isEnglishOrUnknownAudio("eng"))
+        assertTrue(SiftDubtitleCoordinator.isEnglishOrUnknownAudio("en-US"))
+        assertTrue(SiftDubtitleCoordinator.isEnglishOrUnknownAudio("English"))
+
+        assertFalse(SiftDubtitleCoordinator.isEnglishOrUnknownAudio("jpn"))
+        assertFalse(SiftDubtitleCoordinator.isEnglishOrUnknownAudio("spa"))
+        assertFalse(SiftDubtitleCoordinator.isEnglishOrUnknownAudio("fre"))
+        assertFalse(SiftDubtitleCoordinator.isEnglishOrUnknownAudio("ita"))
     }
 }
