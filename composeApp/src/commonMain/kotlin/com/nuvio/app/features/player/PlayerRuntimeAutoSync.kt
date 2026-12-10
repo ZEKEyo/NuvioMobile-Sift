@@ -3,9 +3,13 @@ package com.nuvio.app.features.player
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.features.autosync.AutoSyncPlayerController
 import com.nuvio.app.features.autosync.AutoSyncPreferencesRepository
 import com.nuvio.app.features.autosync.AutoSyncSubtitleCandidate
+import com.nuvio.app.features.sift.LastUsedMatcher
+import com.nuvio.app.features.sift.SiftLastUsed
+import com.nuvio.app.features.sift.dubtitle.DubtitleStatus
 import kotlinx.coroutines.flow.collect
 
 private fun List<AddonSubtitle>.toAutoSyncCandidates(
@@ -62,7 +66,29 @@ internal fun PlayerScreenRuntime.BindAutoSyncRuntimeEffects() {
     DisposableEffect(activeController) {
         // Runs once playerController is set, which Nuvio only does for the live playback key.
         activeController?.let { configureAutoSyncController(it) }
-        onDispose { activeController?.setAutoSyncAppliedListener(null) }
+        DubtitleStatus.onAutoSwitchRequested = { bestUrl, delayMs, percent ->
+            val matchedSub = addonSubtitles.firstOrNull { it.url == bestUrl }
+            if (matchedSub != null && activeController != null) {
+                selectedAddonSubtitleId = matchedSub.selectionKey
+                selectedSubtitleIndex = -1
+                useCustomSubtitles = true
+                preferredSubtitleSelectionApplied = true
+                activeController.setSubtitleUri(bestUrl)
+                val clampedDelay = delayMs.coerceIn(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS)
+                subtitleDelayMs = clampedDelay
+                activeController.setSubtitleDelayMs(clampedDelay)
+                NuvioToastController.show("Dubtitle matched ($percent%)")
+            }
+        }
+        onDispose {
+            DubtitleStatus.onAutoSwitchRequested = null
+            activeController?.setAutoSyncAppliedListener(null)
+        }
+    }
+    LaunchedEffect(activeVideoId, parentMetaId) {
+        val id = activeVideoId?.takeIf { it.isNotBlank() } ?: parentMetaId.takeIf { it.isNotBlank() }
+        SiftLastUsed.currentShowKey = LastUsedMatcher.showKey(id)
+        DubtitleStatus.currentContentKey = id
     }
     LaunchedEffect(playerController, playbackSnapshot.isLoading, isLoadingAddonSubtitles, addonSubtitles) {
         // Add-ons can finish after Nuvio has completed its first track scan with no subtitle.

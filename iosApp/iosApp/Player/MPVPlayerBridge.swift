@@ -190,6 +190,9 @@ final class MPVPlayerBridgeImpl: NSObject, NuvioPlayerBridge {
     func setSiftMuted(muted: Bool) {
         playerVC?.setSiftMuted(muted)
     }
+    func setSiftMuteSchedule(rangesMs: [KotlinLong]) {
+        playerVC?.setSiftMuteSchedule(rangesMs.map { $0.int64Value })
+    }
 
     func applySubtitleStyle(
         textColor: String,
@@ -304,6 +307,9 @@ final class MPVPlayerViewController: UIViewController {
     private var siftCensorSubtitles = false
     private var userMuted = false
     private var siftMuted = false
+    private var siftScheduleMuted = false
+    private var siftMuteRangesMs: [Int64] = []
+    private var siftMuteTimer: DispatchSourceTimer?
     private var styledSubtitleVisible = false
     private var lastSubtitleText = ""
     private var currentCustomizeAss = false
@@ -714,6 +720,9 @@ final class MPVPlayerViewController: UIViewController {
         isPlayerLoading = true
         isPlayerEnded = false
         isFileLoaded = false
+        stopSiftMuteSchedule()
+        siftMuted = false
+        applyMute()
         applyAudioLanguagePreferences(preferredAudioLanguages)
         startupSubtitles = request.subtitles
         command("loadfile", args: [request.urlString, "replace"])
@@ -857,7 +866,7 @@ final class MPVPlayerViewController: UIViewController {
         applyMute()
     }
 
-    /// Sift's whole-line mute. Combined with the user's mute: Sift never unmutes what the user muted.
+    /// Sift's whole-line fallback mute. Combined with user mute and word-exact schedule mute.
     func setSiftMuted(_ muted: Bool) {
         let apply = {
             guard self.siftMuted != muted else { return }
@@ -871,9 +880,83 @@ final class MPVPlayerViewController: UIViewController {
         }
     }
 
+    /// Sift's word-exact mute schedule: sorted pairs [startMs, endMs]. Polled at 15 ms so short
+    /// swears mute and unmute cleanly without relying on Kotlin's 250 ms UI snapshot loop.
+    func setSiftMuteSchedule(_ rangesMs: [Int64]) {
+        let apply = {
+            let evenCount = rangesMs.count - (rangesMs.count % 2)
+            self.siftMuteRangesMs = evenCount == rangesMs.count ? rangesMs : Array(rangesMs.prefix(evenCount))
+            if self.siftMuteRangesMs.isEmpty {
+                self.stopSiftMuteSchedule()
+            } else {
+                self.startSiftMuteTimerIfNeeded()
+                self.tickSiftMuteSchedule()
+            }
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
+    }
+
+    private func startSiftMuteTimerIfNeeded() {
+        guard siftMuteTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(15), leeway: .milliseconds(5))
+        timer.setEventHandler { [weak self] in
+            self?.tickSiftMuteSchedule()
+        }
+        siftMuteTimer = timer
+        timer.resume()
+    }
+
+    private func stopSiftMuteSchedule() {
+        siftMuteTimer?.cancel()
+        siftMuteTimer = nil
+        siftMuteRangesMs = []
+        if siftScheduleMuted {
+            siftScheduleMuted = false
+            applyMute()
+        }
+    }
+
+    private func tickSiftMuteSchedule() {
+        guard mpv != nil else { return }
+        let pairCount = siftMuteRangesMs.count / 2
+        guard pairCount > 0 else {
+            if siftScheduleMuted {
+                siftScheduleMuted = false
+                applyMute()
+            }
+            return
+        }
+        let posMs = Int64(max(getDouble("time-pos"), 0) * 1000.0)
+        var lo = 0
+        var hi = pairCount - 1
+        var shouldMute = false
+        while lo <= hi {
+            let mid = (lo + hi) >> 1
+            let start = siftMuteRangesMs[mid * 2]
+            let end = siftMuteRangesMs[mid * 2 + 1]
+            if posMs < start {
+                hi = mid - 1
+            } else if posMs >= end {
+                lo = mid + 1
+            } else {
+                shouldMute = true
+                break
+            }
+        }
+        if shouldMute != siftScheduleMuted {
+            siftScheduleMuted = shouldMute
+            applyMute()
+        }
+    }
+
     private func applyMute() {
         guard mpv != nil else { return }
-        setFlag("mute", userMuted || siftMuted)
+        setFlag("mute", userMuted || siftMuted || siftScheduleMuted)
     }
 
     func setResize(_ mode: Int) {
@@ -1125,6 +1208,7 @@ final class MPVPlayerViewController: UIViewController {
     }
 
     func destroyPlayer() {
+        stopSiftMuteSchedule()
         pictureInPictureController?.invalidate()
         pictureInPictureController = nil
         NotificationCenter.default.removeObserver(self)

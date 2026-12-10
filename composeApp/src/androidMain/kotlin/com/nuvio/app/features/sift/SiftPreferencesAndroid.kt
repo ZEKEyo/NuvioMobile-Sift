@@ -16,6 +16,12 @@ internal object SiftPreferencesAndroid {
             save = { key, enabled ->
                 preferences.edit().putBoolean(ProfileScopedKey.of(key), enabled).apply()
             },
+            loadString = { key ->
+                preferences.getString(ProfileScopedKey.of(key), null)
+            },
+            saveString = { key, value ->
+                preferences.edit().putString(ProfileScopedKey.of(key), value).apply()
+            },
         )
     }
 }

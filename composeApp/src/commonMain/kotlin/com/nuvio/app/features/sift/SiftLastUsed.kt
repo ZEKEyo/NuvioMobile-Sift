@@ -1,0 +1,63 @@
+package com.nuvio.app.features.sift
+
+import kotlin.concurrent.Volatile
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+/**
+ * Nuvio Sift: remembers the source and subtitle last used for each show (or film), so the next
+ * episode offers the same release and subtitle first, marked "Last used" (see [LastUsedMatcher]).
+ */
+object SiftLastUsed {
+    @Serializable
+    data class Entry(
+        val addon: String,
+        val text: String,
+        val language: String? = null,
+    )
+
+    private const val SOURCE_PREFIX = "sift_last_source_"
+    private const val SUBTITLE_PREFIX = "sift_last_subtitle_"
+    private val json = Json { ignoreUnknownKeys = true }
+
+    /** The show currently playing (set by the player), for the subtitle list. */
+    @Volatile
+    var currentShowKey: String? = null
+
+    fun rememberSource(showKey: String?, addon: String, text: String) {
+        SiftPreferencesRepository.ensureLoaded()
+        if (!SiftPreferencesRepository.lastUsed.value || showKey.isNullOrBlank()) return
+        put(SOURCE_PREFIX + showKey, Entry(addon, text))
+    }
+
+    fun source(showKey: String?): Entry? {
+        SiftPreferencesRepository.ensureLoaded()
+        if (!SiftPreferencesRepository.lastUsed.value || showKey.isNullOrBlank()) return null
+        return get(SOURCE_PREFIX + showKey)
+    }
+
+    fun rememberSubtitle(showKey: String?, addon: String, text: String, language: String?) {
+        SiftPreferencesRepository.ensureLoaded()
+        if (!SiftPreferencesRepository.lastUsed.value || showKey.isNullOrBlank()) return
+        put(SUBTITLE_PREFIX + showKey, Entry(addon, text, language))
+    }
+
+    fun subtitle(showKey: String?): Entry? {
+        SiftPreferencesRepository.ensureLoaded()
+        if (!SiftPreferencesRepository.lastUsed.value || showKey.isNullOrBlank()) return null
+        return get(SUBTITLE_PREFIX + showKey)
+    }
+
+    private fun put(key: String, entry: Entry) {
+        runCatching {
+            SiftPreferencesRepository.writeString(key, json.encodeToString(entry))
+        }
+    }
+
+    private fun get(key: String): Entry? = runCatching {
+        val raw = SiftPreferencesRepository.readString(key)
+        if (raw.isNullOrBlank()) return null
+        json.decodeFromString<Entry>(raw)
+    }.getOrNull()
+}

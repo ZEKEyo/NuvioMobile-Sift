@@ -32,8 +32,14 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.features.autosync.AutoSyncStatusIndicator
 import com.nuvio.app.features.autosync.AutoSyncedChip
+import com.nuvio.app.features.sift.LastUsedMatcher
+import com.nuvio.app.features.sift.SiftLastUsed
+import com.nuvio.app.features.sift.SiftPreferencesRepository
+import com.nuvio.app.features.sift.dubtitle.DubtitleScorer
+import com.nuvio.app.features.sift.dubtitle.DubtitleStatus
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -128,8 +134,40 @@ fun SubtitleModal(
         )
     }
     var pendingOptionId by remember(visible) { mutableStateOf<String?>(playbackOptionId) }
-    val options = remember(activeLanguageKey, subtitleStructureKey, addonStructureKey) {
+    val dubtitleScores by DubtitleStatus.scores.collectAsStateWithLifecycle()
+    val dubtitleProgress by DubtitleStatus.progress.collectAsStateWithLifecycle()
+    val siftLastUsedEnabled by SiftPreferencesRepository.lastUsed.collectAsStateWithLifecycle()
+    val lastUsedSubtitle = remember(visible, siftLastUsedEnabled, SiftLastUsed.currentShowKey) {
+        if (siftLastUsedEnabled) SiftLastUsed.subtitle(SiftLastUsed.currentShowKey) else null
+    }
+    val rawOptions = remember(activeLanguageKey, subtitleStructureKey, addonStructureKey) {
         buildSubtitleSelectionOptions(activeLanguageKey, subtitleTracks, addonSubtitles)
+    }
+    val lastUsedOptionId = remember(rawOptions, lastUsedSubtitle) {
+        val last = lastUsedSubtitle ?: return@remember null
+        rawOptions.filterIsInstance<SubtitleSelectionOption.Addon>()
+            .map { opt ->
+                val text = listOfNotNull(opt.subtitle.title, opt.subtitle.label, opt.subtitle.display).joinToString(" ")
+                opt.id to LastUsedMatcher.score(last.addon, last.text, opt.subtitle.addonName, text)
+            }
+            .maxByOrNull { it.second }
+            ?.takeIf { it.second >= LastUsedMatcher.SAME }
+            ?.first
+    }
+    val options = remember(rawOptions, dubtitleScores, lastUsedOptionId) {
+        if (dubtitleScores.isEmpty() && lastUsedOptionId == null) {
+            rawOptions
+        } else {
+            rawOptions.sortedWith(
+                compareByDescending<SubtitleSelectionOption> { it.id == lastUsedOptionId }
+                    .thenByDescending { opt ->
+                        when (opt) {
+                            is SubtitleSelectionOption.Addon -> dubtitleScores[opt.subtitle.url]?.percent ?: -1
+                            is SubtitleSelectionOption.BuiltIn -> DubtitleStatus.embeddedKey(opt.track.id)?.let { dubtitleScores[it]?.percent } ?: -1
+                        }
+                    },
+            )
+        }
     }
     val keyedOptions = remember(options) { options.withDuplicateSafeLazyKeys { it.id } }
     val selectedOptionId = pendingOptionId ?: playbackOptionId
@@ -228,6 +266,16 @@ fun SubtitleModal(
                         title = stringResource(Res.string.compose_player_subtitles),
                         width = 300.dp,
                     ) {
+                        dubtitleProgress?.let { progressLine ->
+                            Text(
+                                text = progressLine,
+                                color = MaterialTheme.nuvio.colors.textMuted,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(bottom = 2.dp),
+                            )
+                        }
                         when {
                             options.isEmpty() -> {
                                 when (
@@ -264,18 +312,33 @@ fun SubtitleModal(
                                 ) {
                                     items(keyedOptions, key = { it.lazyKey }) { keyedOption ->
                                         val option = keyedOption.value
+                                        val dubtitleScore = when (option) {
+                                            is SubtitleSelectionOption.Addon -> dubtitleScores[option.subtitle.url]
+                                            is SubtitleSelectionOption.BuiltIn ->
+                                                DubtitleStatus.embeddedKey(option.track.id)?.let { dubtitleScores[it] }
+                                        }
                                         SubtitleOptionRow(
                                             option = option,
                                             selected = option.id == selectedOptionId,
+                                            dubtitleScore = dubtitleScore,
+                                            isLastUsed = option.id == lastUsedOptionId,
                                             onClick = {
                                                 pendingOptionId = option.id
+                                                DubtitleStatus.onUserManualPick?.invoke()
                                                 when (option) {
                                                     is SubtitleSelectionOption.BuiltIn -> {
                                                         onBuiltInTrackSelected(option.track.index)
                                                     }
 
                                                     is SubtitleSelectionOption.Addon -> {
-                                                        onAddonSubtitleSelected(option.subtitle)
+                                                        val sub = option.subtitle
+                                                        SiftLastUsed.rememberSubtitle(
+                                                            showKey = SiftLastUsed.currentShowKey,
+                                                            addon = sub.addonName.orEmpty(),
+                                                            text = listOfNotNull(sub.title, sub.label, sub.display).joinToString(" "),
+                                                            language = sub.language,
+                                                        )
+                                                        onAddonSubtitleSelected(sub)
                                                     }
                                                 }
                                             },
@@ -407,6 +470,8 @@ private fun SubtitleLanguageRow(
 private fun SubtitleOptionRow(
     option: SubtitleSelectionOption,
     selected: Boolean,
+    dubtitleScore: DubtitleScorer.Score? = null,
+    isLastUsed: Boolean = false,
     onClick: () -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
@@ -462,6 +527,21 @@ private fun SubtitleOptionRow(
                     selected = selected,
                     modifier = Modifier.weight(1f, fill = false),
                 )
+                if (isLastUsed) {
+                    SubtitleSiftBadgeChip(
+                        label = "Last used",
+                        highlight = true,
+                        selected = selected,
+                    )
+                }
+                dubtitleScore?.let { score ->
+                    val isDubtitle = score.percent >= DubtitleStatus.DUBTITLE_PERCENT
+                    SubtitleSiftBadgeChip(
+                        label = if (isDubtitle) "Dubtitle ${score.percent}%" else "Match ${score.percent}%",
+                        highlight = isDubtitle,
+                        selected = selected,
+                    )
+                }
                 (option as? SubtitleSelectionOption.Addon)?.let {
                     AutoSyncedChip(it.subtitle.url, selected) // AutoSync hook
                 }
@@ -536,6 +616,33 @@ private fun SubtitleSourceChip(
             style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun SubtitleSiftBadgeChip(
+    label: String,
+    highlight: Boolean,
+    selected: Boolean,
+) {
+    val tokens = MaterialTheme.nuvio
+    val bg = when {
+        selected -> tokens.colors.onAccent.copy(alpha = 0.22f)
+        highlight -> Color(0xFF2E7D32).copy(alpha = 0.85f)
+        else -> Color.White.copy(alpha = 0.12f)
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(bg)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    ) {
+        Text(
+            text = label,
+            color = if (selected) tokens.colors.onAccent else Color.White,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
         )
     }
 }

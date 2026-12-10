@@ -86,6 +86,11 @@ import com.nuvio.app.features.debrid.DirectDebridPlayableResult
 import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
 import com.nuvio.app.features.debrid.toastMessage
 import com.nuvio.app.features.player.PlayerSettingsRepository
+import com.nuvio.app.features.sift.LastUsedMatcher
+import com.nuvio.app.features.sift.SiftLastUsed
+import com.nuvio.app.features.sift.SiftPreferencesRepository
+import com.nuvio.app.features.sift.SiftStreamOrdering
+import com.nuvio.app.features.sift.dubtitle.DubtitleStatus
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watched.WatchedRepository
@@ -232,6 +237,37 @@ fun StreamsScreen(
 
     if (showLoadingScreen) return
 
+    SiftPreferencesRepository.ensureLoaded()
+    val siftSettings by SiftPreferencesRepository.settings.collectAsStateWithLifecycle()
+    val siftShowKey = remember(videoId, parentMetaId) {
+        LastUsedMatcher.showKey(videoId.ifBlank { parentMetaId })
+    }
+    val orderedUiState = remember(
+        uiState,
+        siftShowKey,
+        title,
+        seasonNumber,
+        episodeNumber,
+        siftSettings.preferDubSources,
+        siftSettings.lastUsed,
+    ) {
+        SiftStreamOrdering.applyToUiState(
+            uiState = uiState,
+            showKey = siftShowKey,
+            wantedTitle = title,
+            wantedSeason = seasonNumber,
+            wantedEpisode = episodeNumber,
+            preferDubSources = siftSettings.preferDubSources,
+            rememberLastUsed = siftSettings.lastUsed,
+        )
+    }
+    val onSiftStreamSelected: (StreamItem, Long?, Float?) -> Unit = { stream, positionMs, progressFraction ->
+        SiftLastUsed.rememberSource(siftShowKey, stream.addonName, SiftStreamOrdering.streamText(stream))
+        DubtitleStatus.sourceName = stream.behaviorHints.filename ?: stream.title ?: stream.name
+        DubtitleStatus.episode = episodeNumber
+        onStreamSelected(stream, positionMs, progressFraction)
+    }
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -250,14 +286,12 @@ fun StreamsScreen(
                 seasonNumber = seasonNumber,
                 episodeNumber = episodeNumber,
                 episodeTitle = episodeTitle,
-                uiState = uiState,
+                uiState = orderedUiState,
                 debridEnabled = debridSettings.canResolvePlayableLinks,
                 appendInstantServiceToDefaultName = debridSettings.canResolvePlayableLinks && !debridSettings.hasCustomStreamFormatting,
                 resumePositionMs = effectiveResumePositionMs,
                 resumeProgressFraction = effectiveResumeProgressFraction,
-                onStreamSelected = { stream, positionMs, progressFraction ->
-                    onStreamSelected(stream, positionMs, progressFraction)
-                },
+                onStreamSelected = onSiftStreamSelected,
                 onStreamLongPress = { stream -> streamActionsTarget = stream },
                 onRefresh = reloadStreams,
             )
@@ -272,14 +306,12 @@ fun StreamsScreen(
                 episodeNumber = episodeNumber,
                 episodeTitle = episodeTitle,
                 blurEpisodeThumbnail = blurEpisodeThumbnail,
-                uiState = uiState,
+                uiState = orderedUiState,
                 debridEnabled = debridSettings.canResolvePlayableLinks,
                 appendInstantServiceToDefaultName = debridSettings.canResolvePlayableLinks && !debridSettings.hasCustomStreamFormatting,
                 resumePositionMs = effectiveResumePositionMs,
                 resumeProgressFraction = effectiveResumeProgressFraction,
-                onStreamSelected = { stream, positionMs, progressFraction ->
-                    onStreamSelected(stream, positionMs, progressFraction)
-                },
+                onStreamSelected = onSiftStreamSelected,
                 onStreamLongPress = { stream -> streamActionsTarget = stream },
                 onRefresh = reloadStreams,
             )

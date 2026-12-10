@@ -87,23 +87,29 @@ fun SubtitleStylePanel(
             )
         }
 
-        val removeProfanity by remember {
+        val siftSettings by remember {
             SiftPreferencesRepository.ensureLoaded()
-            SiftPreferencesRepository.removeProfanity
+            SiftPreferencesRepository.settings
         }.collectAsStateWithLifecycle()
 
         SubtitleToggleControl(
             title = "Remove Profanity (Nuvio Sift)",
-            checked = removeProfanity,
+            checked = siftSettings.removeProfanity,
             onCheckedChange = SiftPreferencesRepository::setRemoveProfanity,
         )
-        if (removeProfanity) {
-            val muteSwears by SiftPreferencesRepository.muteSwears.collectAsStateWithLifecycle()
+        if (siftSettings.removeProfanity) {
             SubtitleToggleControl(
                 title = "Mute Swears (Nuvio Sift)",
-                checked = muteSwears,
+                checked = siftSettings.muteSwears,
                 onCheckedChange = SiftPreferencesRepository::setMuteSwears,
             )
+            if (siftSettings.muteSwears) {
+                SubtitleToggleControl(
+                    title = "Listen to the audio (Nuvio Sift)",
+                    checked = siftSettings.listenToAudio,
+                    onCheckedChange = SiftPreferencesRepository::setListenToAudio,
+                )
+            }
         }
 
         SubtitleStyleSection(title = stringResource(Res.string.compose_player_subtitle_delay)) {

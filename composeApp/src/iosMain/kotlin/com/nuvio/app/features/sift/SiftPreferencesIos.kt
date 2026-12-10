@@ -19,6 +19,12 @@ internal object SiftPreferencesIos {
             save = { key, enabled ->
                 NSUserDefaults.standardUserDefaults.setBool(enabled, forKey = ProfileScopedKey.of(key))
             },
+            loadString = { key ->
+                NSUserDefaults.standardUserDefaults.stringForKey(ProfileScopedKey.of(key))
+            },
+            saveString = { key, value ->
+                NSUserDefaults.standardUserDefaults.setObject(value, forKey = ProfileScopedKey.of(key))
+            },
         )
     }
 }

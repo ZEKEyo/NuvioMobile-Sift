@@ -79,6 +79,8 @@ interface NuvioPlayerBridge {
     fun setSiftCensorSubtitles(enabled: Boolean)
     /** Sift's own mute, kept apart from the user's mute so neither undoes the other. */
     fun setSiftMuted(muted: Boolean)
+    /** Sorted non-overlapping [startMs, endMs] muted ranges polled at ~15 ms precision in Swift. */
+    fun setSiftMuteSchedule(rangesMs: List<Long>)
     fun applySubtitleStyle(
         textColor: String,
         backgroundColor: String,
