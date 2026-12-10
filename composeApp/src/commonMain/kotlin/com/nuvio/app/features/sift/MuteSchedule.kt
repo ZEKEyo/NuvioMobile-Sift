@@ -132,6 +132,9 @@ class MuteSchedule {
     val size: Int
         get() = flatRanges.size ushr 1
 
+    val isEmpty: Boolean
+        get() = flatRanges.isEmpty()
+
     private fun rebuildLocked() {
         val all = ArrayList<Pair<Long, Long>>()
         for (list in sources.values) {
