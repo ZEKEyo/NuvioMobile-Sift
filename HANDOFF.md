@@ -1,6 +1,6 @@
 # Nuvio Sift for iPhone: handoff (read this first)
 
-Context for any developer or AI agent picking up the iPhone side of Sift. Last updated 2026-12-10.
+Context for any developer or AI agent picking up the iPhone side of Sift. Last updated 2026-12-11.
 
 This repo is `ZEKEyo/NuvioMobile-Sift`, a fork of NuvioMedia/NuvioMobile. **Work on branch `cmp-rewrite`, the default; `main` is legacy.**
 
@@ -8,11 +8,11 @@ The main project, with its features, rules and priorities, lives in **`ZEKEyo/Nu
 
 ## What Sift is
 An unofficial Nuvio fork with three flagship features:
-1. **Profanity filter.** Censors subtitles and mutes swears.
-2. **Dubtitles.** Matches English subtitles to the English dub audio.
+1. **Profanity filter.** Censors subtitles and mutes profanity.
+2. **Dubtitles.** Matches English subtitles to the English dub audio (plus built-in MKV scoring, AI Auto-Dubtitle, and shared Vercel cache).
 3. **Scene skipping.** Planned.
 
-All three are on Android TV (with Scene skipping planned). **The iPhone app now has full feature parity with Android TV live in `ios-sift-12`** (profanity censoring, word-exact muting, dubtitles with corner meter, anime dub & quality ordering, Last used badge & memory, in-app diagnostics, Sift version stamp, and full Sift settings).
+All three are on Android TV (with Scene skipping planned). **The iPhone app has full feature parity with Android TV live in `ios-sift-15`** (profanity censoring, word-exact muting, dubtitles with corner meter + zero-overhead embedded MKV scoring + AI Auto-Dubtitle `.srt` export & shared Vercel cache, anime dub & quality ordering, Last used badge & memory, in-app diagnostics, Sift version stamp, and full Sift settings).
 
 ## Working rules (from the owner)
 - **Batch, then push.** Keep fixes batched and push only when the owner says "push".
@@ -38,11 +38,11 @@ All three are on Android TV (with Scene skipping planned). **The iPhone app now 
 - **Xcode 26.6 lacked the iOS 27 APIs this code uses.** That is why the workflow uses the `xcode-27` runner.
 
 ## Current state (2026-12-11)
-- **`ios-sift-14` is the latest live release** (published 2026-12-11 10:10 UTC; run #14 `48757566796`, commit `af9936bd` carrying `1251d99c`).
+- **`ios-sift-15` is the latest live release** (published 2026-12-11 10:48 UTC; run #15 `48763683458`, commit `8d1686db`).
   - SideStore source: https://github.com/ZEKEyo/NuvioMobile-Sift/releases/latest/download/sidestore.json
   - Direct latest IPA URL: https://github.com/ZEKEyo/NuvioMobile-Sift/releases/latest/download/nuvio-sift.ipa
   - **Live Sift Addon & Dubtitle Hub (`https://sift-nuvio.vercel.app` v1.2.0):** deployed to production on Vercel with Vercel Blob store `sift-dubtitles` (`store_JBmLmc4xd8VEyLeT`), ARM v2 Kitsu→IMDb/TMDB mapping, CC/HI/Dubtitle ranking, optional SubDL & Wyzie API key support, raw dubtitle routes, and shared `POST/GET /dubtitle` AI Dubtitle Cache.
-- **Pushed for `ios-sift-15` (Parts 2 & 3 — building on GitHub Actions, verified locally with `:composeApp:testAndroidHostTest`):**
+- **Shipped in `ios-sift-15` (Parts 2 & 3 — 100% parity with TV `sift-21`):**
   - **Zero-overhead Embedded MKV English subtitle scoring (`AudioSyncNativeBridge.swift`, `AudioSyncNative.kt`, `EmbeddedMkvSubtitleStore.kt`, `SiftDubtitleCoordinator.kt`, `PlayerEngine.ios.kt`, `PlayerRuntimeAutoSync.kt`):** captures English/untagged text subtitle packets (`ASS`/`SSA`/`SRT`/`WebVTT`) opportunistically during FFmpeg audio spot reads with zero extra bandwidth, scores built-in MKV tracks (`embedded:<sid>`) alongside addon subtitles, auto-switches to built-in `English [CC]`/`Dub` tracks at 80–100%, and seeds `AutoDubtitle` with character names & punctuation even with no external addons.
   - **AI Dubtitle `.srt` export & shared Vercel cache upload (`AutoDubtitle.kt`, `SiftDubtitleCacheUploader.kt`, `SiftPreferencesRepository.kt`, `SiftPlaybackSettings.kt`):** records formatted AI dubtitle cues into a full `.srt` transcript, automatically shares completed transcripts (`>= 25` cues) to `https://sift-nuvio.vercel.app/dubtitle` (controlled by **Settings → Nuvio Sift → Save & share AI dubtitles**, ON by default), and adds **Copy last AI dubtitle (.srt)** under Diagnostics.
 - **Shipped in `ios-sift-14`:**
@@ -112,7 +112,7 @@ All three are on Android TV (with Scene skipping planned). **The iPhone app now 
   - **Verification:** All new & existing unit tests pass via `.\gradlew.bat :composeApp:testAndroidHostTest`, and `git diff composeApp/src/iosMain/ iosApp/` audited line-by-line with zero new C/Swift interop symbols.
 
 ## Next priorities, in order
-1. **Test `ios-sift-12` on iPhone 17 Pro:** check About screen version stamp (`build 12`), verify Dubtitles corner meter & `%` badges, green `LAST USED` badge, anime foreign-dub sinking & quality ordering, and sharper word-exact muting (use **Copy Sift diagnostics** if anything needs tuning).
+1. **Test `ios-sift-15` on iPhone 17 Pro:** verify zero-overhead built-in MKV subtitle scoring & 80–100% auto-switch (with 4 s meter fade-out), AI Auto-Dubtitle live look-ahead & `.srt` export/shared Vercel cache upload, updated `sift-nuvio.vercel.app/configure` (optional free SubDL & Wyzie API keys), reactive `LAST USED` badge updates, `±10 s` skip behavior, hidden timestamp chapter titles, and default settings.
 2. **Deeper cleanup & optimization pass** across both `NuvioMobile-Sift` and `NuvioTV-Sift`.
 3. **Optional:** mirror iPhone releases to NuvioTV-Sift's releases page (needs a PAT secret from the owner).
 
