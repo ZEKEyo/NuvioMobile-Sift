@@ -69,18 +69,38 @@ internal fun PlayerScreenRuntime.BindAutoSyncRuntimeEffects() {
         // Runs once playerController is set, which Nuvio only does for the live playback key.
         activeController?.let { configureAutoSyncController(it) }
         DubtitleStatus.onAutoSwitchRequested = { bestUrl, delayMs, percent ->
-            val matchedSub = addonSubtitles.firstOrNull { it.url == bestUrl }
-            if (matchedSub != null && activeController != null) {
-                com.nuvio.app.features.sift.dubtitle.AutoDubtitle.active = false
-                selectedAddonSubtitleId = matchedSub.selectionKey
-                selectedSubtitleIndex = -1
-                useCustomSubtitles = true
-                preferredSubtitleSelectionApplied = true
-                activeController.setSubtitleUri(bestUrl)
+            if (activeController != null) {
                 val clampedDelay = delayMs.coerceIn(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS)
-                subtitleDelayMs = clampedDelay
-                activeController.setSubtitleDelayMs(clampedDelay)
-                NuvioToastController.show("Dubtitle matched ($percent%)")
+                if (bestUrl.startsWith(DubtitleStatus.EMBEDDED_PREFIX)) {
+                    val embeddedId = bestUrl.removePrefix(DubtitleStatus.EMBEDDED_PREFIX)
+                    val matchedBuiltIn = subtitleTracks.firstOrNull {
+                        DubtitleStatus.embeddedKey(it.id) == bestUrl || it.id == embeddedId
+                    }
+                    if (matchedBuiltIn != null) {
+                        com.nuvio.app.features.sift.dubtitle.AutoDubtitle.active = false
+                        selectedSubtitleIndex = matchedBuiltIn.index
+                        selectedAddonSubtitleId = null
+                        useCustomSubtitles = false
+                        preferredSubtitleSelectionApplied = true
+                        activeController.clearExternalSubtitleAndSelect(matchedBuiltIn.index)
+                        subtitleDelayMs = clampedDelay
+                        activeController.setSubtitleDelayMs(clampedDelay)
+                        NuvioToastController.show("Built-in dubtitle matched ($percent%)")
+                    }
+                } else {
+                    val matchedSub = addonSubtitles.firstOrNull { it.url == bestUrl }
+                    if (matchedSub != null) {
+                        com.nuvio.app.features.sift.dubtitle.AutoDubtitle.active = false
+                        selectedAddonSubtitleId = matchedSub.selectionKey
+                        selectedSubtitleIndex = -1
+                        useCustomSubtitles = true
+                        preferredSubtitleSelectionApplied = true
+                        activeController.setSubtitleUri(bestUrl)
+                        subtitleDelayMs = clampedDelay
+                        activeController.setSubtitleDelayMs(clampedDelay)
+                        NuvioToastController.show("Dubtitle matched ($percent%)")
+                    }
+                }
             }
         }
         onDispose {

@@ -150,7 +150,13 @@ private final class AudioSyncSpotDecoder {
               let codec = avcodec_find_decoder(parameters.pointee.codec_id) else {
             return AudioSyncNativeSpotResult(sampled: 0, bytes: 0, failure: "no audio track")
         }
-        setNonAudioDiscard(context, audioStreamIndex: streamIndex, discard: AVDISCARD_ALL)
+        let embeddedTextSubs = collectEnglishTextSubtitleStreams(context)
+        setNonAudioDiscard(
+            context,
+            audioStreamIndex: streamIndex,
+            keepSubtitleStreams: Set(embeddedTextSubs.keys),
+            discard: AVDISCARD_ALL
+        )
         var codecContext = avcodec_alloc_context3(codec)
         defer { avcodec_free_context(&codecContext) }
         guard let decoder = codecContext,
@@ -181,6 +187,7 @@ private final class AudioSyncSpotDecoder {
             let seekRet = seekToSpot(
                 context: context,
                 streamIndex: streamIndex,
+                keepSubtitleStreams: Set(embeddedTextSubs.keys),
                 timeBase: timeBase,
                 seekTargetUs: seekTargetUs
             )
@@ -207,7 +214,17 @@ private final class AudioSyncSpotDecoder {
                     break
                 }
                 defer { av_packet_unref(packet) }
-                guard packet.pointee.stream_index == Int32(streamIndex) else { continue }
+                let pktStreamIdx = Int(packet.pointee.stream_index)
+                if let subInfo = embeddedTextSubs[pktStreamIdx] {
+                    captureEmbeddedSubtitlePacket(
+                        packet: packet,
+                        stream: context.pointee.streams[pktStreamIdx],
+                        info: subInfo,
+                        startTimeUs: startTimeUs
+                    )
+                    continue
+                }
+                guard pktStreamIdx == streamIndex else { continue }
                 audioPacketsSeen += 1
                 let rawTime = packet.pointee.pts != audioSyncNoTimestamp ? packet.pointee.pts : packet.pointee.dts
                 guard rawTime != audioSyncNoTimestamp else { continue }
@@ -281,27 +298,120 @@ private final class AudioSyncSpotDecoder {
         return AudioSyncNativeSpotResult(sampled: sampled, bytes: bytesRead(context), failure: sampled > 0 ? nil : failure)
     }
 
+    private struct EmbeddedTextSubInfo {
+        let subtitleOrdinal: Int32
+        let language: String?
+        let title: String?
+        let isAss: Bool
+    }
+
+    private func collectEnglishTextSubtitleStreams(_ context: UnsafeMutablePointer<AVFormatContext>) -> [Int: EmbeddedTextSubInfo] {
+        var out: [Int: EmbeddedTextSubInfo] = [:]
+        var subOrdinal: Int32 = 0
+        for index in 0..<Int(context.pointee.nb_streams) {
+            guard let stream = context.pointee.streams[index],
+                  let parameters = stream.pointee.codecpar,
+                  parameters.pointee.codec_type == AVMEDIA_TYPE_SUBTITLE else { continue }
+            subOrdinal += 1
+            let cid = parameters.pointee.codec_id
+            let isAss = cid == AV_CODEC_ID_ASS || cid == AV_CODEC_ID_SSA
+            let isText = isAss ||
+                cid == AV_CODEC_ID_SUBRIP ||
+                cid == AV_CODEC_ID_SRT ||
+                cid == AV_CODEC_ID_WEBVTT ||
+                cid == AV_CODEC_ID_TEXT ||
+                cid == AV_CODEC_ID_MOV_TEXT
+            guard isText else { continue }
+
+            var rawLang: String?
+            if let entry = av_dict_get(stream.pointee.metadata, "language", nil, 0),
+               let val = entry.pointee.value {
+                rawLang = String(cString: val)
+            }
+            let norm = normalizedLanguage(rawLang)
+            // Keep English and untagged text subtitle tracks so Dubtitle scoring can match built-in CC/Dub tracks.
+            guard norm == nil || norm == "en" else { continue }
+
+            var title: String?
+            if let tEntry = av_dict_get(stream.pointee.metadata, "title", nil, 0),
+               let tVal = tEntry.pointee.value {
+                title = String(cString: tVal)
+            }
+            out[index] = EmbeddedTextSubInfo(
+                subtitleOrdinal: subOrdinal,
+                language: rawLang,
+                title: title,
+                isAss: isAss
+            )
+        }
+        return out
+    }
+
+    private func captureEmbeddedSubtitlePacket(
+        packet: UnsafeMutablePointer<AVPacket>,
+        stream: UnsafeMutablePointer<AVStream>?,
+        info: EmbeddedTextSubInfo,
+        startTimeUs: Int64
+    ) {
+        guard let stream, let data = packet.pointee.data, packet.pointee.size > 0 else { return }
+        let rawTime = packet.pointee.pts != audioSyncNoTimestamp ? packet.pointee.pts : packet.pointee.dts
+        guard rawTime != audioSyncNoTimestamp else { return }
+        let subTimeBase = stream.pointee.time_base
+        let timeUs = av_rescale_q(rawTime, subTimeBase, microseconds) - startTimeUs
+        guard timeUs >= 0 else { return }
+        let durUs = packet.pointee.duration > 0
+            ? av_rescale_q(packet.pointee.duration, subTimeBase, microseconds)
+            : 2_500_000
+        let rawBytes = Data(bytes: data, count: Int(packet.pointee.size))
+        guard var text = String(data: rawBytes, encoding: .utf8) ?? String(data: rawBytes, encoding: .isoLatin1) else { return }
+        if info.isAss {
+            // Matroska ASS packet format: ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+            let parts = text.split(separator: ",", maxSplits: 8, omittingEmptySubsequences: false)
+            if parts.count == 9 {
+                text = String(parts[8])
+            }
+            text = text.replacingOccurrences(of: "\\N", with: " ").replacingOccurrences(of: "\\n", with: " ")
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        AudioSyncNativeRegistry.shared.recordEmbeddedSubtitleCue(
+            url: url,
+            subtitleId: info.subtitleOrdinal,
+            language: info.language,
+            title: info.title,
+            startUs: timeUs,
+            endUs: timeUs + max(500_000, durUs),
+            text: trimmed
+        )
+    }
+
     private func setNonAudioDiscard(
         _ context: UnsafeMutablePointer<AVFormatContext>,
         audioStreamIndex: Int,
+        keepSubtitleStreams: Set<Int> = [],
         discard: AVDiscard
     ) {
         for index in 0..<Int(context.pointee.nb_streams) where index != audioStreamIndex {
-            context.pointee.streams[index]?.pointee.discard = discard
+            if discard == AVDISCARD_ALL && keepSubtitleStreams.contains(index) {
+                context.pointee.streams[index]?.pointee.discard = AVDISCARD_DEFAULT
+            } else {
+                context.pointee.streams[index]?.pointee.discard = discard
+            }
         }
     }
 
     private func seekToSpot(
         context: UnsafeMutablePointer<AVFormatContext>,
         streamIndex: Int,
+        keepSubtitleStreams: Set<Int> = [],
         timeBase: AVRational,
         seekTargetUs: Int64
     ) -> Int32 {
         // Matroska's matroska_read_seek skips streams marked AVDISCARD_ALL when seeking on the
         // default video stream (-1), which causes seeks to fail or jump to 0. Re-enable non-audio
         // streams only for the seek call, then restore AVDISCARD_ALL before reading packets.
-        setNonAudioDiscard(context, audioStreamIndex: streamIndex, discard: AVDISCARD_DEFAULT)
-        defer { setNonAudioDiscard(context, audioStreamIndex: streamIndex, discard: AVDISCARD_ALL) }
+        setNonAudioDiscard(context, audioStreamIndex: streamIndex, keepSubtitleStreams: keepSubtitleStreams, discard: AVDISCARD_DEFAULT)
+        defer { setNonAudioDiscard(context, audioStreamIndex: streamIndex, keepSubtitleStreams: keepSubtitleStreams, discard: AVDISCARD_ALL) }
 
         var ret = av_seek_frame(context, -1, seekTargetUs, AVSEEK_FLAG_BACKWARD)
         if ret >= 0 { return ret }

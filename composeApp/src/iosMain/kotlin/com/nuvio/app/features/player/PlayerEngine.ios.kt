@@ -153,15 +153,23 @@ actual fun PlatformPlayerSurface(
 
     val dubtitleCoordinator = remember(sourceUrl, coroutineScope) {
         val contentKey = DubtitleStatus.currentContentKey
+        com.nuvio.app.features.sift.dubtitle.EmbeddedMkvSubtitleStore.clearForSource(sourceUrl)
         SiftDubtitleCoordinator(
             scope = coroutineScope,
             initialContentKey = contentKey,
+            sourceUrl = sourceUrl,
             onAutoSwitch = { bestUrl, score ->
                 coroutineScope.launch(Dispatchers.Main) {
                     val delayMs = score.offsetMs.toInt().coerceIn(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS)
                     val uiHandler = DubtitleStatus.onAutoSwitchRequested
                     if (uiHandler != null) {
                         uiHandler(bestUrl, delayMs, score.percent)
+                    } else if (bestUrl.startsWith(DubtitleStatus.EMBEDDED_PREFIX)) {
+                        val sid = bestUrl.removePrefix(DubtitleStatus.EMBEDDED_PREFIX).toIntOrNull()
+                        if (sid != null) {
+                            bridge.clearExternalSubtitleAndSelect(sid)
+                            bridge.setSubtitleDelayMs(delayMs)
+                        }
                     } else {
                         bridge.setSubtitleUrl(bestUrl)
                         bridge.setSubtitleDelayMs(delayMs)
@@ -655,6 +663,7 @@ actual fun PlatformPlayerSurface(
         siftEngine.reset()
         com.nuvio.app.features.sift.dubtitle.AutoDubtitle.active = false
         com.nuvio.app.features.sift.dubtitle.AutoDubtitle.clearReference()
+        com.nuvio.app.features.sift.dubtitle.AutoDubtitle.clearTranscript()
         latestSiftSettings.value.applyTo(
             siftEngine,
             modelReady = latestSpeechModel.value.downloaded,
@@ -814,6 +823,12 @@ actual fun PlatformPlayerSurface(
                     null
                 }
                 com.nuvio.app.features.sift.dubtitle.AutoDubtitle.update(recentWords, posUs, censorFn)
+                com.nuvio.app.features.sift.dubtitle.SiftDubtitleCacheUploader.maybeUpload(
+                    scope = coroutineScope,
+                    contentKey = DubtitleStatus.currentContentKey,
+                    durationMs = durationMs,
+                    forceFinal = false,
+                )
             }
             if (settingsNow.effectiveMuteProfanity(nextIsAnime)) {
                 siftEngine.tick(posUs)
@@ -847,6 +862,12 @@ actual fun PlatformPlayerSurface(
             bridge.setSiftMuteSchedule(emptyList())
             bridge.setSiftMuted(false)
             bridge.setSubtitleTextHandler(null)
+            com.nuvio.app.features.sift.dubtitle.SiftDubtitleCacheUploader.maybeUpload(
+                scope = coroutineScope,
+                contentKey = DubtitleStatus.currentContentKey,
+                durationMs = bridge.getDurationMs(),
+                forceFinal = true,
+            )
             bridge.destroy()
         }
     }

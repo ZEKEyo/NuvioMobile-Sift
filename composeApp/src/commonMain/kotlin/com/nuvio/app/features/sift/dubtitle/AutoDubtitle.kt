@@ -61,6 +61,54 @@ internal object AutoDubtitle {
     private var globalProperNouns: Map<String, String> = emptyMap()
     private var globalProperList: List<String> = emptyList()
 
+    private data class RecordedCue(
+        val startUs: Long,
+        val endUs: Long,
+        val text: String,
+    )
+
+    private val transcriptLock = SynchronizedObject()
+    private val recordedCues = LinkedHashMap<Long, RecordedCue>()
+
+    @Volatile
+    var lastExportedSrt: String? = null
+        private set
+
+    fun clearTranscript() {
+        synchronized(transcriptLock) {
+            recordedCues.clear()
+        }
+    }
+
+    fun recordedCueCount(): Int = synchronized(transcriptLock) { recordedCues.size }
+
+    /** Builds a standard numbered `.srt` file from all formatted cues captured during this session. */
+    fun exportSrt(): Pair<String, Int> {
+        val snapshot = synchronized(transcriptLock) {
+            recordedCues.values.sortedBy { it.startUs }
+        }
+        if (snapshot.isEmpty()) return "" to 0
+        val sb = StringBuilder(snapshot.size * 64)
+        snapshot.forEachIndexed { idx, cue ->
+            val endUs = if (cue.endUs > cue.startUs + 200_000L) cue.endUs else cue.startUs + 1_500_000L
+            sb.append(idx + 1).append('\n')
+            sb.append(formatSrtTime(cue.startUs)).append(" --> ").append(formatSrtTime(endUs)).append('\n')
+            sb.append(cue.text).append("\n\n")
+        }
+        val srt = sb.toString()
+        lastExportedSrt = srt
+        return srt to snapshot.size
+    }
+
+    private fun formatSrtTime(us: Long): String {
+        val ms = (us / 1_000L).coerceAtLeast(0L)
+        val h = ms / 3_600_000L
+        val m = (ms / 60_000L) % 60L
+        val s = (ms / 1_000L) % 60L
+        val rem = ms % 1_000L
+        return "${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')},${rem.toString().padStart(3, '0')}"
+    }
+
     private data class RefCue(
         val startUs: Long,
         val endUs: Long,
@@ -91,6 +139,7 @@ internal object AutoDubtitle {
     private const val LINGER_US = 850_000L
     private const val NAME_WINDOW_US = 8_000_000L
     private const val PUNCT_WINDOW_US = 3_500_000L
+    private const val MAX_RECORDED_CUES = 1_500
 
     fun clearReference() {
         synchronized(refLock) {
@@ -191,8 +240,24 @@ internal object AutoDubtitle {
         val bucket = ArrayList<HeardWord>(16)
 
         fun closeBucket() {
-            if (bucket.isNotEmpty() && playheadUs >= cueStart - LEAD_US && playheadUs <= cueEnd + LINGER_US) {
-                shownWords = bucket.toList()
+            if (bucket.isNotEmpty()) {
+                val cueWords = bucket.toList()
+                val formatted = formatCue(
+                    words = cueWords,
+                    startUs = cueWords.first().startUs,
+                    endUs = cueWords.last().endUs,
+                    censor = null, // keep raw transcript clean for SRT export; censor on display below
+                )
+                if (formatted.isNotEmpty()) {
+                    synchronized(transcriptLock) {
+                        if (recordedCues.size < MAX_RECORDED_CUES) {
+                            recordedCues[cueStart / 400_000L] = RecordedCue(cueStart, cueEnd, formatted)
+                        }
+                    }
+                }
+                if (playheadUs >= cueStart - LEAD_US && playheadUs <= cueEnd + LINGER_US) {
+                    shownWords = cueWords
+                }
             }
             bucket.clear()
             currentChars = 0

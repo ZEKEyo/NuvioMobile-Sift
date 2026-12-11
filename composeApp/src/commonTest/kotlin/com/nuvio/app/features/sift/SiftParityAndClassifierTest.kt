@@ -7,6 +7,7 @@ import com.nuvio.app.features.player.isRawTimestampChapterTitle
 import com.nuvio.app.features.player.isSiftSubtitle
 import com.nuvio.app.features.sift.dubtitle.AutoDubtitle
 import com.nuvio.app.features.sift.dubtitle.DubtitleStatus
+import com.nuvio.app.features.sift.dubtitle.EmbeddedMkvSubtitleStore
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -250,6 +251,47 @@ class SiftParityAndClassifierTest {
         assertFalse(defaults.showPresumedIncorrectSubtitles)
         assertTrue(defaults.preferDubSources)
         assertTrue(defaults.lastUsed)
+        assertTrue(defaults.shareAiDubtitles)
         assertEquals(80, DubtitleStatus.AUTO_SWITCH_PERCENT)
+    }
+
+    @Test
+    fun embeddedMkvSubtitleStoreCapturesAndExportsAutoDubtitleSrt() {
+        val url = "https://example.com/hxh_02.mkv"
+        EmbeddedMkvSubtitleStore.clearForSource(null)
+        for (i in 1..6) {
+            EmbeddedMkvSubtitleStore.recordCue(
+                sourceUrl = url,
+                subtitleId = 2,
+                language = "eng",
+                title = "English [CC]",
+                startUs = i * 3_000_000L,
+                endUs = i * 3_000_000L + 2_000_000L,
+                text = "{\\an8}Hey Gon, line $i!",
+            )
+        }
+        val tracks = EmbeddedMkvSubtitleStore.tracksForSource(url)
+        assertEquals(1, tracks.size)
+        assertEquals(2, tracks.first().subtitleId)
+        assertEquals(6, tracks.first().cues.size)
+        assertFalse(tracks.first().cues.first().text.contains("{\\an8}"))
+
+        AutoDubtitle.clearTranscript()
+        AutoDubtitle.active = true
+        AutoDubtitle.update(
+            words = listOf(
+                HeardWord(1_000_000L, 1_300_000L, "hey"),
+                HeardWord(1_400_000L, 1_800_000L, "gon"),
+                HeardWord(5_000_000L, 5_300_000L, "lets"),
+                HeardWord(5_400_000L, 5_800_000L, "go"),
+            ),
+            playheadUs = 1_500_000L,
+        )
+        val (srt, count) = AutoDubtitle.exportSrt()
+        assertEquals(2, count)
+        assertTrue(srt.contains("00:00:01,000 -->"), srt)
+        assertTrue(srt.contains("Let's go."), srt)
+        AutoDubtitle.active = false
+        AutoDubtitle.clearTranscript()
     }
 }

@@ -66,4 +66,25 @@ object AudioSyncNativeRegistry {
     fun register(bridge: AudioSyncNativeBridge) {
         this.bridge = bridge
     }
+
+    /** Called by Swift's FFmpeg spot reader when an embedded MKV/MP4 text subtitle packet is read. */
+    fun recordEmbeddedSubtitleCue(
+        url: String,
+        subtitleId: Int,
+        language: String?,
+        title: String?,
+        startUs: Long,
+        endUs: Long,
+        text: String,
+    ) {
+        com.nuvio.app.features.sift.dubtitle.EmbeddedMkvSubtitleStore.recordCue(
+            sourceUrl = url,
+            subtitleId = subtitleId,
+            language = language,
+            title = title,
+            startUs = startUs,
+            endUs = endUs,
+            text = text,
+        )
+    }
 }

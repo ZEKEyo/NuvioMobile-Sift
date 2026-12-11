@@ -33,6 +33,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class SiftDubtitleCoordinator(
     private val scope: CoroutineScope,
     initialContentKey: String?,
+    private val sourceUrl: String? = null,
     private val onAutoSwitch: (url: String, score: DubtitleScorer.Score) -> Unit,
     private val log: (String) -> Unit = {},
 ) {
@@ -240,7 +241,9 @@ internal class SiftDubtitleCoordinator(
         if (!isEnglishAudio) return false
         val hasEnoughWords = synchronized(lock) { usefulCount >= DubtitleStatus.CONFIDENT_WORDS }
         if (hasEnoughWords) return false
-        return synchronized(lock) { candidates.isNotEmpty() }
+        val hasAddon = synchronized(lock) { candidates.isNotEmpty() }
+        val hasEmbedded = !sourceUrl.isNullOrBlank() && EmbeddedMkvSubtitleStore.tracksForSource(sourceUrl).isNotEmpty()
+        return hasAddon || hasEmbedded
     }
 
     fun onHeardWords(words: List<HeardWord>) {
@@ -259,7 +262,8 @@ internal class SiftDubtitleCoordinator(
                     }
                 }
             }
-            usefulCount to candidates.isNotEmpty()
+            val embeddedAvail = !sourceUrl.isNullOrBlank() && EmbeddedMkvSubtitleStore.tracksForSource(sourceUrl).isNotEmpty()
+            usefulCount to (candidates.isNotEmpty() || embeddedAvail)
         }
 
         if (!hasCandidates) return
@@ -299,9 +303,14 @@ internal class SiftDubtitleCoordinator(
         val (snapshotCandidates, snapshotHeard, snapshotUseful) = synchronized(lock) {
             Triple(candidates.toList(), heardList.toList(), usefulCount)
         }
-        if (released || snapshotCandidates.isEmpty() || snapshotUseful < FIRST_LOOK_WORDS) return
+        val embeddedTracks = if (!sourceUrl.isNullOrBlank()) {
+            EmbeddedMkvSubtitleStore.tracksForSource(sourceUrl)
+        } else {
+            emptyList()
+        }
+        if (released || (snapshotCandidates.isEmpty() && embeddedTracks.isEmpty()) || snapshotUseful < FIRST_LOOK_WORDS) return
 
-        val total = snapshotCandidates.size
+        val total = snapshotCandidates.size + embeddedTracks.size
         DubtitleStatus.publishProgress("Comparing $total English subtitles with audio…")
         DubtitleStatus.publishMeter(
             DubtitleStatus.Meter(0.55f, "Finding dubtitle… 55%", done = false),
@@ -310,6 +319,24 @@ internal class SiftDubtitleCoordinator(
         val scores = LinkedHashMap<String, DubtitleScorer.Score>()
         val scoresLock = SynchronizedObject()
         var finishedCount = 0
+
+        // Score any embedded MKV/MP4 English text subtitle tracks right away (zero network cost).
+        for (track in embeddedTracks) {
+            val subWords = DubtitleScorer.cuesToWords(track.cues)
+            if (subWords.isEmpty()) continue
+            val sc = DubtitleScorer.score(snapshotHeard, subWords, minUseful = FIRST_LOOK_WORDS)
+            if (sc != null) {
+                val key = DubtitleStatus.EMBEDDED_PREFIX + track.subtitleId
+                synchronized(scoresLock) {
+                    scores[key] = sc
+                    finishedCount++
+                }
+            }
+        }
+        if (embeddedTracks.isNotEmpty()) {
+            val snap = synchronized(scoresLock) { HashMap(scores) }
+            if (snap.isNotEmpty()) DubtitleStatus.publish(snap)
+        }
 
         // Download & parse missing candidates in parallel with tight per-request timeout,
         // publishing live scores as each candidate finishes so badges appear right away.

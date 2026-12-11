@@ -186,6 +186,15 @@ internal fun NuvioSiftSettingsPage(isTablet: Boolean) {
                     onCheckedChange = SiftPreferencesRepository::setDubtitleAutoSwitch,
                 )
                 SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = "Save & share AI dubtitles",
+                    description = "Automatically saves completed AI dubtitles to the shared Sift Dubtitle Cache so future watches get instant dubtitles.",
+                    checked = settings.shareAiDubtitles,
+                    enabled = enabled && settings.dubtitles,
+                    isTablet = isTablet,
+                    onCheckedChange = SiftPreferencesRepository::setShareAiDubtitles,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
                 val options = SiftPreferencesRepository.SUBTITLES_PER_ADDON_OPTIONS
                 val limitLabel = if (settings.subtitlesPerAddon == 0) "All" else settings.subtitlesPerAddon.toString()
                 SettingsNavigationRow(
@@ -247,6 +256,27 @@ internal fun NuvioSiftSettingsPage(isTablet: Boolean) {
                     onClick = {
                         clipboard.setText(AnnotatedString(SiftDiagnostics.dump()))
                         NuvioToastController.show("Sift diagnostics copied to clipboard")
+                    },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                val lastAiSrt = com.nuvio.app.features.sift.dubtitle.AutoDubtitle.lastExportedSrt
+                SettingsNavigationRow(
+                    title = "Copy last AI dubtitle (.srt)",
+                    description = if (lastAiSrt != null) {
+                        "Copies the last generated AI dubtitle SRT transcript to your clipboard."
+                    } else {
+                        "Watch an episode with Auto-generated dubtitle (AI) enabled to capture an SRT file."
+                    },
+                    enabled = lastAiSrt != null,
+                    isTablet = isTablet,
+                    trailingContent = { ValueBox(text = if (lastAiSrt != null) "Copy SRT" else "None") },
+                    onClick = {
+                        val srt = com.nuvio.app.features.sift.dubtitle.AutoDubtitle.lastExportedSrt
+                            ?: com.nuvio.app.features.sift.dubtitle.AutoDubtitle.exportSrt().first.takeIf { it.isNotBlank() }
+                        if (srt != null) {
+                            clipboard.setText(AnnotatedString(srt))
+                            NuvioToastController.show("AI dubtitle (.srt) copied to clipboard")
+                        }
                     },
                 )
             }

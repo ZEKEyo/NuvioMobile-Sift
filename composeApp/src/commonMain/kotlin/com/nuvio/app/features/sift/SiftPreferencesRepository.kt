@@ -18,6 +18,7 @@ data class SiftSettingsSnapshot(
     val dubtitles: Boolean = true,
     val dubtitlesAnimeOnly: Boolean = true,
     val dubtitleAutoSwitch: Boolean = true,
+    val shareAiDubtitles: Boolean = true,
     val preferDubSources: Boolean = true,
     val lastUsed: Boolean = true,
     val subtitlesPerAddon: Int = 0,
@@ -72,6 +73,7 @@ object SiftPreferencesRepository {
     const val DUBTITLES_KEY = "sift_dubtitles"
     const val DUBTITLES_ANIME_ONLY_KEY = "sift_dubtitles_anime_only"
     const val DUBTITLE_AUTO_SWITCH_KEY = "sift_dubtitle_auto_switch"
+    const val SHARE_AI_DUBTITLES_KEY = "sift_share_ai_dubtitles"
     const val PREFER_DUB_SOURCES_KEY = "sift_prefer_dub_sources"
     const val LAST_USED_KEY = "sift_last_used"
     const val SUBTITLES_PER_ADDON_KEY = "sift_subtitles_per_addon"
@@ -120,6 +122,9 @@ object SiftPreferencesRepository {
 
     private val _dubtitleAutoSwitch = MutableStateFlow(true)
     val dubtitleAutoSwitch: StateFlow<Boolean> = _dubtitleAutoSwitch.asStateFlow()
+
+    private val _shareAiDubtitles = MutableStateFlow(true)
+    val shareAiDubtitles: StateFlow<Boolean> = _shareAiDubtitles.asStateFlow()
 
     private val _preferDubSources = MutableStateFlow(true)
     val preferDubSources: StateFlow<Boolean> = _preferDubSources.asStateFlow()
@@ -196,6 +201,7 @@ object SiftPreferencesRepository {
         _dubtitles.value = load?.invoke(DUBTITLES_KEY) ?: true
         _dubtitlesAnimeOnly.value = load?.invoke(DUBTITLES_ANIME_ONLY_KEY) ?: true
         _dubtitleAutoSwitch.value = load?.invoke(DUBTITLE_AUTO_SWITCH_KEY) ?: true
+        _shareAiDubtitles.value = load?.invoke(SHARE_AI_DUBTITLES_KEY) ?: true
         _preferDubSources.value = load?.invoke(PREFER_DUB_SOURCES_KEY) ?: true
         _lastUsed.value = load?.invoke(LAST_USED_KEY) ?: true
         _subtitlesPerAddon.value = loadString?.invoke(SUBTITLES_PER_ADDON_KEY)?.toIntOrNull()?.coerceIn(0, 50) ?: 0
@@ -222,6 +228,7 @@ object SiftPreferencesRepository {
     fun setDubtitles(enabled: Boolean) = update(_dubtitles, DUBTITLES_KEY, enabled)
     fun setDubtitlesAnimeOnly(enabled: Boolean) = update(_dubtitlesAnimeOnly, DUBTITLES_ANIME_ONLY_KEY, enabled)
     fun setDubtitleAutoSwitch(enabled: Boolean) = update(_dubtitleAutoSwitch, DUBTITLE_AUTO_SWITCH_KEY, enabled)
+    fun setShareAiDubtitles(enabled: Boolean) = update(_shareAiDubtitles, SHARE_AI_DUBTITLES_KEY, enabled)
     fun setPreferDubSources(enabled: Boolean) = update(_preferDubSources, PREFER_DUB_SOURCES_KEY, enabled)
     fun setLastUsed(enabled: Boolean) = update(_lastUsed, LAST_USED_KEY, enabled)
     fun setShowPresumedIncorrectSubtitles(enabled: Boolean) = update(_showPresumedIncorrectSubtitles, SHOW_PRESUMED_INCORRECT_SUBS_KEY, enabled)
@@ -266,6 +273,7 @@ object SiftPreferencesRepository {
         setDubtitles(true)
         setDubtitlesAnimeOnly(true)
         setDubtitleAutoSwitch(true)
+        setShareAiDubtitles(true)
         setPreferDubSources(true)
         setLastUsed(true)
         setSubtitlesPerAddon(0)
@@ -293,6 +301,7 @@ object SiftPreferencesRepository {
             dubtitles = _dubtitles.value,
             dubtitlesAnimeOnly = _dubtitlesAnimeOnly.value,
             dubtitleAutoSwitch = _dubtitleAutoSwitch.value,
+            shareAiDubtitles = _shareAiDubtitles.value,
             preferDubSources = _preferDubSources.value,
             lastUsed = _lastUsed.value,
             subtitlesPerAddon = _subtitlesPerAddon.value,
