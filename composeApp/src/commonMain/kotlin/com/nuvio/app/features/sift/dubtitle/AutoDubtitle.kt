@@ -140,7 +140,7 @@ internal object AutoDubtitle {
                             capitalizedForm[lower] = cleaned
                             cueProper.add(cleaned)
                         } else if (cleaned.length >= 4 && lower !in COMMON_SENTENCE_STARTERS) {
-                            capitalizedForm.putIfAbsent(lower, cleaned)
+                            if (lower !in capitalizedForm) capitalizedForm[lower] = cleaned
                             cueProper.add(cleaned)
                         }
                     } else if (!firstIsUpper) {
