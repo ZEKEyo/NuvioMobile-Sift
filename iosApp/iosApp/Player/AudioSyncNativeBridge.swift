@@ -12,7 +12,7 @@ private let audioSyncSampleRate: Int32 = 16_000
 private let audioSyncNoTimestamp = Int64.min
 private let audioSyncMaxEarlySeekMs: Int64 = 180_000
 private let audioSyncMaxLateSeekMs: Int64 = 60_000
-private let audioSyncMaxSkipBytes: Int64 = 32_000_000
+private let audioSyncMaxSkipBytes: Int64 = 96_000_000
 private let audioSyncMinSpeedRatio = 3.0
 
 enum AudioSyncNativeRegistration {
@@ -198,10 +198,17 @@ private final class AudioSyncSpotDecoder {
             let endUs = (spotStartMs + spotMs) * 1_000
             var firstUs: Int64?
             var seekMissReason: String?
+            var lastReadErr: Int32 = 0
+            var audioPacketsSeen: Int32 = 0
             while !sink.isCancelled() {
-                if av_read_frame(context, packet) < 0 { break }
+                let readRet = av_read_frame(context, packet)
+                if readRet < 0 {
+                    lastReadErr = readRet
+                    break
+                }
                 defer { av_packet_unref(packet) }
                 guard packet.pointee.stream_index == Int32(streamIndex) else { continue }
+                audioPacketsSeen += 1
                 let rawTime = packet.pointee.pts != audioSyncNoTimestamp ? packet.pointee.pts : packet.pointee.dts
                 guard rawTime != audioSyncNoTimestamp else { continue }
                 let timeUs = av_rescale_q(rawTime, timeBase, microseconds) - startTimeUs
@@ -264,7 +271,11 @@ private final class AudioSyncSpotDecoder {
                 failure = reason
                 continue
             }
-            if firstUs != nil { sampled += 1 }
+            if firstUs != nil {
+                sampled += 1
+            } else if !sink.isCancelled() {
+                failure = "no audio frames at \(spotStartMs)ms (readErr=\(lastReadErr), audioPkts=\(audioPacketsSeen), stream=\(streamIndex))"
+            }
             sink.onSpotEnd()
         }
         return AudioSyncNativeSpotResult(sampled: sampled, bytes: bytesRead(context), failure: sampled > 0 ? nil : failure)

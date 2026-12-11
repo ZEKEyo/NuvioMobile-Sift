@@ -71,6 +71,7 @@ internal fun PlayerScreenRuntime.BindAutoSyncRuntimeEffects() {
         DubtitleStatus.onAutoSwitchRequested = { bestUrl, delayMs, percent ->
             val matchedSub = addonSubtitles.firstOrNull { it.url == bestUrl }
             if (matchedSub != null && activeController != null) {
+                com.nuvio.app.features.sift.dubtitle.AutoDubtitle.active = false
                 selectedAddonSubtitleId = matchedSub.selectionKey
                 selectedSubtitleIndex = -1
                 useCustomSubtitles = true
@@ -100,6 +101,11 @@ internal fun PlayerScreenRuntime.BindAutoSyncRuntimeEffects() {
         audioTracks,
     ) {
         val id = activeVideoId?.takeIf { it.isNotBlank() } ?: parentMetaId.takeIf { it.isNotBlank() }
+        if (id != null && DubtitleStatus.currentContentKey != id) {
+            DubtitleStatus.clear()
+            com.nuvio.app.features.sift.dubtitle.AutoDubtitle.active = false
+            com.nuvio.app.features.sift.dubtitle.AutoDubtitle.clearReference()
+        }
         SiftLastUsed.currentShowKey = LastUsedMatcher.showKey(id)
         DubtitleStatus.currentContentKey = id
         DubtitleStatus.showTitle = playerMeta?.name?.takeIf { it.isNotBlank() } ?: activeStreamTitle.takeIf { it.isNotBlank() }

@@ -446,7 +446,14 @@ final class MPVPlayerViewController: UIViewController {
     }
 
     func setPictureInPicturePlaceholderVisible(_ visible: Bool) {
-        SystemUI.shared.setPictureInPicturePlaceholder(self, visible: visible)
+        if Thread.isMainThread {
+            SystemUI.shared.setPictureInPicturePlaceholder(self, visible: visible)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                SystemUI.shared.setPictureInPicturePlaceholder(self, visible: visible)
+            }
+        }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -1798,19 +1805,26 @@ final class MPVPlayerViewController: UIViewController {
     }
 
     private func refreshImmersiveSystemUI() {
-        setNeedsUpdateOfHomeIndicatorAutoHidden()
-        setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
-        setNeedsStatusBarAppearanceUpdate()
+        let apply = {
+            self.setNeedsUpdateOfHomeIndicatorAutoHidden()
+            self.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+            self.setNeedsStatusBarAppearanceUpdate()
 
-        var currentParent = parent
-        while let controller = currentParent {
-            controller.setNeedsUpdateOfHomeIndicatorAutoHidden()
-            controller.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
-            controller.setNeedsStatusBarAppearanceUpdate()
-            if let rootController = controller as? RootComposeViewController {
-                rootController.refreshImmersiveSystemUI()
+            var currentParent = self.parent
+            while let controller = currentParent {
+                controller.setNeedsUpdateOfHomeIndicatorAutoHidden()
+                controller.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+                controller.setNeedsStatusBarAppearanceUpdate()
+                if let rootController = controller as? RootComposeViewController {
+                    rootController.refreshImmersiveSystemUI()
+                }
+                currentParent = controller.parent
             }
-            currentParent = controller.parent
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
         }
     }
 }

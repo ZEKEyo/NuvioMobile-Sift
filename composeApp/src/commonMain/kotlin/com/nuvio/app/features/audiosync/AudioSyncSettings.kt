@@ -24,10 +24,10 @@ internal object AudioSyncSettings {
     // Declared first: object properties initialize in order.
     private val DEFAULT_SAMPLING_MODE = AudioSamplingMode.LOW
 
-    // Off until the user turns it on: it reads extra data from the stream and runs on-device analysis.
-    private val _fallbackEnabled = MutableStateFlow(false)
+    // On by default in Nuvio Sift so subtitles automatically sync to the playing audio.
+    private val _fallbackEnabled = MutableStateFlow(true)
 
-    /** Sync to the audio when AutoSync keeps a subtitle's original timing. Off by default. */
+    /** Sync to the audio when AutoSync keeps a subtitle's original timing. On by default. */
     val fallbackEnabled: StateFlow<Boolean> = _fallbackEnabled.asStateFlow()
 
     // Low by default: one extra connection, since some hosts limit concurrent connections per stream.
@@ -47,7 +47,7 @@ internal object AudioSyncSettings {
     ) {
         this.save = save
         this.saveString = saveString
-        _fallbackEnabled.value = load(FALLBACK_ENABLED) ?: false
+        _fallbackEnabled.value = load(FALLBACK_ENABLED) ?: true
         _samplingMode.value = loadString(SAMPLING_MODE)
             ?.let { stored -> AudioSamplingMode.entries.firstOrNull { it.name == stored } }
             ?: DEFAULT_SAMPLING_MODE

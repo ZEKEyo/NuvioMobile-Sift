@@ -406,7 +406,13 @@ class SiftEngine {
             spans = if (c.markerSpans.isNotEmpty()) {
                 if (listening) narrowMarkerSpans(c.markerSpans) else c.markerSpans
             } else {
-                estimateSpans(c.text, c.startUs, c.endUs, matcher)
+                estimateSpans(
+                    text = c.text,
+                    startUs = c.startUs,
+                    endUs = c.endUs,
+                    matcher = matcher,
+                    tight = listening && !noisySafe,
+                )
             }
         }
         schedule.set(lineKey(i), spans)
@@ -479,7 +485,9 @@ class SiftEngine {
         const val DECISION_LEAD_US = 450_000L
         const val LINE_PAD_US = 100_000L
         const val SHORT_LINE_US = 2_200_000L
+        const val TIGHT_SHORT_LINE_US = 900_000L
         const val MIN_GUESS_HALF_US = 550_000L
+        const val TIGHT_GUESS_HALF_US = 320_000L
         const val KEEP_HEARD_US = 60_000_000L
         const val BURST_GUESS_HALF_US = 280_000L
         const val NOISY_WHOLE_LINE_US = 2_600_000L
@@ -517,14 +525,18 @@ class SiftEngine {
             startUs: Long,
             endUs: Long,
             matcher: ProfanityMatcher,
+            tight: Boolean = false,
         ): List<LongRange> {
             val plain = CleanCue.stripTags(text).replace(ProfanityMatcher.MUTE_MARK.toString(), "")
             val hits = matcher.find(plain)
             val dur = endUs - startUs
-            if (hits.isEmpty() || dur <= SHORT_LINE_US || plain.isEmpty()) {
+            val shortLimit = if (tight) TIGHT_SHORT_LINE_US else SHORT_LINE_US
+            if (hits.isEmpty() || dur <= shortLimit || plain.isEmpty()) {
                 return listOf((startUs - LINE_PAD_US) until (endUs + LINE_PAD_US))
             }
-            val half = max(MIN_GUESS_HALF_US, dur * 12 / 100)
+            val minHalf = if (tight) TIGHT_GUESS_HALF_US else MIN_GUESS_HALF_US
+            val pct = if (tight) 8 else 12
+            val half = max(minHalf, dur * pct / 100)
             return hits.map { h ->
                 val center = startUs + dur * (h.first + h.last + 1) / 2 / plain.length
                 max(startUs - LINE_PAD_US, center - half) until min(endUs + LINE_PAD_US, center + half)

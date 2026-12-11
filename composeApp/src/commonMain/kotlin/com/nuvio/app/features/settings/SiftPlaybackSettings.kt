@@ -44,13 +44,14 @@ internal fun NuvioSiftSettingsPage(isTablet: Boolean) {
             SettingsGroup(isTablet = isTablet) {
                 SettingsNavigationRow(
                     title = "Use recommended settings",
-                    description = "Turns on Remove Profanity, word-exact audio listening, noisy-scene safety, " +
-                        "anime-only dubtitles, anime dub preference, last-used memory, and 3 subtitles per addon.",
+                    description = "Turns on Remove Profanity, Listen to everything, Head start, anime profanity off, " +
+                        "anime-only dubtitles (80%+ auto-switch), anime dub preference, last-used memory, and audio subtitle sync.",
                     enabled = enabled,
                     isTablet = isTablet,
                     trailingContent = { ValueBox(text = "Apply") },
                     onClick = {
                         SiftPreferencesRepository.applyRecommendedSettings()
+                        com.nuvio.app.features.audiosync.AudioSyncSettings.setFallbackEnabled(true)
                         NuvioToastController.show("Recommended Nuvio Sift settings applied")
                     },
                 )
@@ -178,7 +179,7 @@ internal fun NuvioSiftSettingsPage(isTablet: Boolean) {
                 SettingsGroupDivider(isTablet = isTablet)
                 SettingsSwitchRow(
                     title = "Auto-switch to best dubtitle",
-                    description = "Automatically switches to a subtitle that matches the dub at 85%+ and syncs its timing.",
+                    description = "Automatically switches to a subtitle that matches the dub at 80%+ and syncs its timing.",
                     checked = settings.dubtitleAutoSwitch,
                     enabled = enabled && settings.dubtitles,
                     isTablet = isTablet,

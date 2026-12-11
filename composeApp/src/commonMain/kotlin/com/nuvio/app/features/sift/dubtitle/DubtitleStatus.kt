@@ -17,19 +17,23 @@ object DubtitleStatus {
     const val DUBTITLE_PERCENT = 60
 
     /** At or above this, with enough words heard, the player may switch to it on its own. */
-    const val AUTO_SWITCH_PERCENT = 85
+    const val AUTO_SWITCH_PERCENT = 80
 
     /** Words heard before a score is trusted enough to stop sampling or switch. */
-    const val CONFIDENT_WORDS = 45
+    const val CONFIDENT_WORDS = 40
 
     /** Points ahead of every other subtitle that make a match sure before [CONFIDENT_WORDS]. */
-    const val CLEAR_LEAD = 35
+    const val CLEAR_LEAD = 20
 
     /** Words needed before a first, provisional score is shown. */
-    const val FIRST_LOOK_WORDS = 15
+    const val FIRST_LOOK_WORDS = 12
 
-    /** Words needed before a match may switch subtitles. */
-    const val SWITCH_WORDS = 25
+    /** Words needed before a match may switch subtitles (80-100% locks immediately at 18 words, or 14 words at 92%+). */
+    const val SWITCH_WORDS = 18
+
+    /** Very high match threshold that locks conclusively even faster (e.g. 92-100% on 14+ distinct words). */
+    const val INSTANT_LOCK_PERCENT = 92
+    const val INSTANT_LOCK_WORDS = 14
 
     /** Scores of subtitle tracks inside the video file are keyed by this plus the track number. */
     const val EMBEDDED_PREFIX = "embedded:"

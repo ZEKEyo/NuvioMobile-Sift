@@ -113,6 +113,8 @@ fun SubtitleModal(
     val dubtitleScores by DubtitleStatus.scores.collectAsStateWithLifecycle()
     val dubtitleProgress by DubtitleStatus.progress.collectAsStateWithLifecycle()
     val siftSettings by SiftPreferencesRepository.settings.collectAsStateWithLifecycle()
+    val lastUsedRevision by SiftLastUsed.revision.collectAsStateWithLifecycle()
+    val autoDubtitleActive by com.nuvio.app.features.sift.dubtitle.AutoDubtitle.isActiveFlow.collectAsStateWithLifecycle()
     val siftLastUsedEnabled = siftSettings.lastUsed
     val profanityFilterActive = siftSettings.effectiveRemoveProfanity(DubtitleStatus.isAnimeContent)
     val perAddonLimit = siftSettings.subtitlesPerAddon
@@ -166,11 +168,19 @@ fun SubtitleModal(
     }
     var pendingOptionId by remember(visible) { mutableStateOf<String?>(playbackOptionId) }
     val selectedOptionId = pendingOptionId ?: playbackOptionId
-    val lastUsedSubtitle = remember(visible, siftLastUsedEnabled, SiftLastUsed.currentShowKey) {
+    val lastUsedSubtitle = remember(visible, siftLastUsedEnabled, SiftLastUsed.currentShowKey, lastUsedRevision) {
         if (siftLastUsedEnabled) SiftLastUsed.subtitle(SiftLastUsed.currentShowKey) else null
     }
-    val rawOptions = remember(activeLanguageKey, subtitleStructureKey, addonStructureKey) {
-        buildSubtitleSelectionOptions(activeLanguageKey, subtitleTracks, addonSubtitles)
+    val effectiveAddonSubtitles = remember(addonSubtitles, siftSettings.dubtitles, autoDubtitleActive) {
+        val includeAutoDub = siftSettings.dubtitles || autoDubtitleActive
+        if (includeAutoDub && addonSubtitles.none { it.url == com.nuvio.app.features.sift.dubtitle.AutoDubtitle.URL }) {
+            listOf(com.nuvio.app.features.sift.dubtitle.AutoDubtitle.ADDON_SUBTITLE) + addonSubtitles
+        } else {
+            addonSubtitles
+        }
+    }
+    val rawOptions = remember(activeLanguageKey, subtitleStructureKey, effectiveAddonSubtitles) {
+        buildSubtitleSelectionOptions(activeLanguageKey, subtitleTracks, effectiveAddonSubtitles)
     }
     val lastUsedOptionId = remember(rawOptions, lastUsedSubtitle) {
         val last = lastUsedSubtitle ?: return@remember null
@@ -207,12 +217,15 @@ fun SubtitleModal(
         }
         fun isSiftOpt(opt: SubtitleSelectionOption): Boolean =
             opt is SubtitleSelectionOption.Addon && opt.subtitle.isSiftSubtitle()
+        fun isAutoDubOpt(opt: SubtitleSelectionOption): Boolean =
+            opt is SubtitleSelectionOption.Addon && opt.subtitle.url == com.nuvio.app.features.sift.dubtitle.AutoDubtitle.URL
 
         var incorrectCount = 0
         val episodeFiltered = rawOptions.filter { opt ->
             if (opt !is SubtitleSelectionOption.Addon) return@filter true
             val isPinned = opt.id == selectedOptionId ||
                 opt.id == lastUsedOptionId ||
+                isAutoDubOpt(opt) ||
                 dubPercentOf(opt) >= DubtitleStatus.DUBTITLE_PERCENT ||
                 opt.subtitle.isSiftSubtitle()
             val incorrect = !isPinned && opt.subtitle.isPresumedIncorrectEpisode(
@@ -228,12 +241,13 @@ fun SubtitleModal(
             compareBy<SubtitleSelectionOption>(
                 { opt ->
                     when {
-                        opt.id == lastUsedOptionId -> 0
-                        profanityFilterActive && isSiftOpt(opt) -> 1
-                        isBestDub(opt) -> 2
-                        dubPercentOf(opt) >= DubtitleStatus.DUBTITLE_PERCENT -> 3
-                        opt is SubtitleSelectionOption.BuiltIn -> 4
-                        else -> 5
+                        opt is SubtitleSelectionOption.BuiltIn -> 0
+                        isBestDub(opt) -> 1
+                        isAutoDubOpt(opt) -> 2
+                        profanityFilterActive && isSiftOpt(opt) -> 3
+                        opt.id == lastUsedOptionId -> 4
+                        dubPercentOf(opt) >= DubtitleStatus.DUBTITLE_PERCENT -> 5
+                        else -> 6
                     }
                 },
                 { opt -> -dubPercentOf(opt) },
@@ -248,6 +262,7 @@ fun SubtitleModal(
                 if (opt !is SubtitleSelectionOption.Addon) return@filter true
                 val isPinned = opt.id == selectedOptionId ||
                     opt.id == lastUsedOptionId ||
+                    isAutoDubOpt(opt) ||
                     opt.subtitle.isSiftSubtitle() ||
                     dubPercentOf(opt) >= DubtitleStatus.DUBTITLE_PERCENT
                 if (isPinned) return@filter true

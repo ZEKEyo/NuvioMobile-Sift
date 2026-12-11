@@ -3,7 +3,10 @@ package com.nuvio.app.features.sift
 import com.nuvio.app.features.player.AddonSubtitle
 import com.nuvio.app.features.player.buildSubtitleLanguageItems
 import com.nuvio.app.features.player.isPresumedIncorrectEpisode
+import com.nuvio.app.features.player.isRawTimestampChapterTitle
 import com.nuvio.app.features.player.isSiftSubtitle
+import com.nuvio.app.features.sift.dubtitle.AutoDubtitle
+import com.nuvio.app.features.sift.dubtitle.DubtitleStatus
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -176,5 +179,77 @@ class SiftParityAndClassifierTest {
         assertEquals(150, reset.mpvDemuxerMaxBytesMb)
         assertEquals(50, reset.mpvDemuxerMaxBackBytesMb)
         assertEquals(60, reset.mpvReadaheadSecs)
+    }
+
+    @Test
+    fun rawTimestampChapterTitlesAreFilteredOut() {
+        assertTrue(isRawTimestampChapterTitle("01:19:49.868"))
+        assertTrue(isRawTimestampChapterTitle("00:00:00.000"))
+        assertTrue(isRawTimestampChapterTitle("12:34"))
+        assertFalse(isRawTimestampChapterTitle("Opening"))
+        assertFalse(isRawTimestampChapterTitle("Chapter 4"))
+        assertFalse(isRawTimestampChapterTitle("12:34 - The Heist"))
+    }
+
+    @Test
+    fun autoDubtitleRestoresCharacterNamesContractionsAndPunctuation() {
+        AutoDubtitle.clearReference()
+        AutoDubtitle.setReferenceCues(
+            listOf(
+                CleanCue(10_000_000L, 14_000_000L, "Hey Gon, where is Killua?"),
+                CleanCue(20_000_000L, 24_000_000L, "Watch out for Hisoka!"),
+            ),
+        )
+        val formatted = AutoDubtitle.formatCue(
+            words = listOf(
+                HeardWord(10_200_000L, 10_400_000L, "im"),
+                HeardWord(10_500_000L, 10_800_000L, "looking"),
+                HeardWord(10_900_000L, 11_100_000L, "for"),
+                HeardWord(11_200_000L, 11_500_000L, "gone"),
+                HeardWord(11_600_000L, 11_800_000L, "and"),
+                HeardWord(11_900_000L, 12_300_000L, "kilua"),
+            ),
+            startUs = 10_200_000L,
+            endUs = 12_300_000L,
+        )
+        assertTrue(formatted.startsWith("I'm looking for"), "Expected contraction: $formatted")
+        assertTrue(formatted.contains("Gon"), "Expected character name Gon: $formatted")
+        assertTrue(formatted.contains("Killua"), "Expected character name Killua: $formatted")
+        assertTrue(formatted.endsWith("?"), "Expected aligned question punctuation: $formatted")
+        AutoDubtitle.clearReference()
+    }
+
+    @Test
+    fun tightEstimateSpansNarrowsNonSiftSubtitlesInsteadOfWholeLine() {
+        val spans = SiftEngine.estimateSpans(
+            text = "What the fuck are you doing right now",
+            startUs = 10_000_000L,
+            endUs = 11_800_000L,
+            matcher = ProfanityMatcher.standard(),
+            tight = true,
+        )
+        assertEquals(1, spans.size)
+        val widthUs = spans.first().last - spans.first().first
+        assertTrue(widthUs < 1_000_000L, "Expected tight word window (< 1s), got ${widthUs / 1000}ms")
+    }
+
+    @Test
+    fun defaultTestingSettingsAnd80PercentDubtitleThresholdAreSet() {
+        val defaults = SiftSettingsSnapshot()
+        assertTrue(defaults.removeProfanity)
+        assertTrue(defaults.muteSwears)
+        assertTrue(defaults.listenToAudio)
+        assertTrue(defaults.listenToEverything)
+        assertFalse(defaults.noisySceneWholeLine)
+        assertTrue(defaults.headStart)
+        assertTrue(defaults.disableProfanityForAnime)
+        assertTrue(defaults.dubtitles)
+        assertTrue(defaults.dubtitlesAnimeOnly)
+        assertTrue(defaults.dubtitleAutoSwitch)
+        assertEquals(0, defaults.subtitlesPerAddon)
+        assertFalse(defaults.showPresumedIncorrectSubtitles)
+        assertTrue(defaults.preferDubSources)
+        assertTrue(defaults.lastUsed)
+        assertEquals(80, DubtitleStatus.AUTO_SWITCH_PERCENT)
     }
 }

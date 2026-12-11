@@ -282,6 +282,7 @@ internal fun PlayerScreenRuntime.switchToP2pSourceStream(stream: StreamItem) {
     activeProviderName = stream.addonName
     activeProviderAddonId = stream.addonId
     activeStream = stream
+    rememberSiftLastUsedSource(stream, activeVideoId)
     currentStreamBingeGroup = stream.behaviorHints.bingeGroup
     activeSubtitleExtras = SubtitleRequestExtras.from(stream.behaviorHints)
     currentStreamFilename = stream.behaviorHints.filename
@@ -399,6 +400,7 @@ internal fun PlayerScreenRuntime.switchToSource(
     activeProviderName = stream.addonName
     activeProviderAddonId = stream.addonId
     activeStream = stream
+    rememberSiftLastUsedSource(stream, activeVideoId)
     currentStreamBingeGroup = stream.behaviorHints.bingeGroup
     activeSubtitleExtras = SubtitleRequestExtras.from(stream.behaviorHints, url)
     currentStreamFilename = stream.behaviorHints.filename
@@ -698,6 +700,7 @@ private fun PlayerScreenRuntime.applyEpisodeStreamMetadata(
     activeProviderName = stream.addonName
     activeProviderAddonId = stream.addonId
     activeStream = stream
+    rememberSiftLastUsedSource(stream, episode.id)
     currentStreamBingeGroup = stream.behaviorHints.bingeGroup
     currentStreamFilename = stream.behaviorHints.filename
     currentStreamInfoHash = stream.infoHash
@@ -710,6 +713,23 @@ private fun PlayerScreenRuntime.applyEpisodeStreamMetadata(
     activeInitialPositionMs = resume.positionMs
     activeInitialProgressFraction = resume.fraction
     controlsVisible = true
+}
+
+private fun PlayerScreenRuntime.rememberSiftLastUsedSource(
+    stream: StreamItem,
+    videoId: String?,
+) {
+    val showKey = com.nuvio.app.features.sift.LastUsedMatcher.showKey(
+        videoId?.takeIf { it.isNotBlank() } ?: parentMetaId.takeIf { it.isNotBlank() },
+    )
+    com.nuvio.app.features.sift.SiftLastUsed.rememberSource(
+        showKey = showKey,
+        addon = stream.addonName,
+        text = com.nuvio.app.features.sift.SiftStreamOrdering.streamText(stream),
+        bingeGroup = stream.behaviorHints.bingeGroup,
+    )
+    com.nuvio.app.features.sift.dubtitle.DubtitleStatus.sourceName =
+        stream.behaviorHints.filename ?: stream.title ?: stream.name
 }
 
 internal fun PlayerScreenRuntime.saveDirectStreamForReuse(

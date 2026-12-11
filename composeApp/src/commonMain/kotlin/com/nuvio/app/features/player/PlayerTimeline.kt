@@ -198,7 +198,8 @@ internal fun PlayerTimeline(
 
 /**
  * The name of the chapter at [positionMs], or "Chapter N" when the file gives it none. Hidden when
- * "Show Chapter Title" is off.
+ * "Show Chapter Title" is off or when the chapter title is only a raw Blu-ray timestamp
+ * (e.g. `01:19:49.868`).
  */
 @Composable
 internal fun PlayerChapterTitle(
@@ -210,8 +211,10 @@ internal fun PlayerChapterTitle(
     if (!settings.chapterTitleEnabled) return
     val index = PlayerChapters.indexAt(chapters, positionMs)
     if (index < 0) return
+    val rawTitle = chapters[index].title?.trim()
+    if (rawTitle != null && isRawTimestampChapterTitle(rawTitle)) return
     Text(
-        text = chapters[index].title ?: stringResource(Res.string.compose_player_chapter_number, index + 1),
+        text = rawTitle?.takeIf { it.isNotEmpty() } ?: stringResource(Res.string.compose_player_chapter_number, index + 1),
         style = MaterialTheme.nuvioTypeScale.bodyMd,
         color = Color.White.copy(alpha = 0.9f),
         maxLines = 1,
@@ -219,3 +222,8 @@ internal fun PlayerChapterTitle(
         modifier = modifier.padding(horizontal = PlayerTimelineContentInset),
     )
 }
+
+private val RAW_TIMESTAMP_CHAPTER_REGEX = Regex("^\\d{1,2}:\\d{2}(?::\\d{2})?(?:[.,]\\d+)?$")
+
+internal fun isRawTimestampChapterTitle(title: String): Boolean =
+    RAW_TIMESTAMP_CHAPTER_REGEX.matches(title.trim())

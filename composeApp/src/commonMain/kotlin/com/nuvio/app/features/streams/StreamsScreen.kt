@@ -239,6 +239,7 @@ fun StreamsScreen(
 
     SiftPreferencesRepository.ensureLoaded()
     val siftSettings by SiftPreferencesRepository.settings.collectAsStateWithLifecycle()
+    val lastUsedRevision by SiftLastUsed.revision.collectAsStateWithLifecycle()
     val siftShowKey = remember(videoId, parentMetaId) {
         LastUsedMatcher.showKey(videoId.ifBlank { parentMetaId })
     }
@@ -250,6 +251,7 @@ fun StreamsScreen(
         episodeNumber,
         siftSettings.preferDubSources,
         siftSettings.lastUsed,
+        lastUsedRevision,
     ) {
         SiftStreamOrdering.applyToUiState(
             uiState = uiState,

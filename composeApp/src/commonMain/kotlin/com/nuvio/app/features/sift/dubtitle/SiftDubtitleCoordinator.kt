@@ -32,7 +32,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 internal class SiftDubtitleCoordinator(
     private val scope: CoroutineScope,
-    private val contentKey: String?,
+    initialContentKey: String?,
     private val onAutoSwitch: (url: String, score: DubtitleScorer.Score) -> Unit,
     private val log: (String) -> Unit = {},
 ) {
@@ -47,6 +47,9 @@ internal class SiftDubtitleCoordinator(
     private val heardByMs = HashMap<Long, DubtitleScorer.Word>()
     private val heardList = ArrayList<DubtitleScorer.Word>()
     private var usefulCount = 0
+
+    @Volatile
+    private var contentKey: String? = initialContentKey
 
     private var candidates: List<Candidate> = emptyList()
     private val parsedCandidates = HashMap<String, List<DubtitleScorer.Word>>()
@@ -79,6 +82,34 @@ internal class SiftDubtitleCoordinator(
 
     init {
         DubtitleStatus.clear()
+        if (isDubtitleAllowed() && !contentKey.isNullOrBlank()) {
+            recallRememberedIfAvailable()
+        }
+    }
+
+    /**
+     * Updates the episode/movie key once player metadata resolves, resetting any stale state
+     * if the user switched to a different show or episode.
+     */
+    fun setContentKey(newKey: String?) {
+        if (released || newKey.isNullOrBlank()) return
+        if (contentKey == newKey) return
+        val previous = contentKey
+        contentKey = newKey
+        scoreJob?.cancel()
+        scoreJob = null
+        synchronized(lock) {
+            heardByMs.clear()
+            heardList.clear()
+            usefulCount = 0
+            parsedCandidates.clear()
+            failedUrls.clear()
+            lastScoredUseful = 0
+        }
+        done = false
+        autoSwitched = false
+        DubtitleStatus.clear()
+        SiftDiagnostics.record("Dubtitle", "content key changed: ${previous ?: "-"} -> $newKey")
         if (isDubtitleAllowed()) {
             recallRememberedIfAvailable()
         }
@@ -137,13 +168,11 @@ internal class SiftDubtitleCoordinator(
         if (!recalled.isNullOrEmpty()) {
             DubtitleStatus.publish(recalled)
             val best = recalled.values.maxByOrNull { it.percent }
-            if (best != null && best.heardWords >= DubtitleStatus.CONFIDENT_WORDS) {
+            // Only lock "done" from memory when a real dubtitle match (80%+) was remembered;
+            // low/failed runs stay re-checkable when new subtitle addons or streams arrive.
+            if (best != null && best.percent >= DubtitleStatus.AUTO_SWITCH_PERCENT && best.heardWords >= DubtitleStatus.INSTANT_LOCK_WORDS) {
                 done = true
-                val msg = if (best.percent >= DubtitleStatus.DUBTITLE_PERCENT) {
-                    "Dubtitle: ${best.percent}% match"
-                } else {
-                    "No dubtitle found (best ${best.percent}%)"
-                }
+                val msg = "Dubtitle: ${best.percent}% match"
                 DubtitleStatus.publishProgress(msg)
                 DubtitleStatus.publishMeter(DubtitleStatus.Meter(1f, msg, done = true))
                 SiftDiagnostics.record("Dubtitle", "recalled ${recalled.size} scores for $contentKey (best=${best.percent}%)")
@@ -247,9 +276,10 @@ internal class SiftDubtitleCoordinator(
 
         val crossedThreshold =
             (lastScoredUseful < FIRST_LOOK_WORDS && currentUseful >= FIRST_LOOK_WORDS) ||
+                (lastScoredUseful < DubtitleStatus.INSTANT_LOCK_WORDS && currentUseful >= DubtitleStatus.INSTANT_LOCK_WORDS) ||
                 (lastScoredUseful < DubtitleStatus.SWITCH_WORDS && currentUseful >= DubtitleStatus.SWITCH_WORDS) ||
                 (lastScoredUseful < DubtitleStatus.CONFIDENT_WORDS && currentUseful >= DubtitleStatus.CONFIDENT_WORDS) ||
-                (currentUseful - lastScoredUseful >= 12)
+                (currentUseful - lastScoredUseful >= 8)
 
         if (crossedThreshold) {
             lastScoredUseful = currentUseful
@@ -311,7 +341,11 @@ internal class SiftDubtitleCoordinator(
                             null
                         }
                         val parsed = if (!downloaded.isNullOrBlank()) {
-                            DubtitleScorer.cuesToWords(CleanCue.parse(downloaded))
+                            val cues = CleanCue.parse(downloaded)
+                            if (cues.isNotEmpty() && !AutoDubtitle.hasReference()) {
+                                AutoDubtitle.setReferenceCues(cues)
+                            }
+                            DubtitleScorer.cuesToWords(cues)
                         } else {
                             emptyList()
                         }
@@ -366,13 +400,27 @@ internal class SiftDubtitleCoordinator(
         }
 
         DubtitleStatus.publish(finalScores)
-        val sorted = finalScores.entries.sortedByDescending { it.value.percent }
+        val candidateByUrl = snapshotCandidates.associateBy { it.url }
+        // Tie-break deterministically when multiple addons serve the same 100% dubtitle:
+        // highest %, then Sift addon, then smallest offset, then name match bonus.
+        val sorted = finalScores.entries.sortedWith(
+            compareByDescending<Map.Entry<String, DubtitleScorer.Score>> { it.value.percent }
+                .thenByDescending { candidateByUrl[it.key]?.label?.contains("sift", ignoreCase = true) == true }
+                .thenBy { kotlin.math.abs(it.value.offsetMs) }
+                .thenByDescending { candidateByUrl[it.key]?.let { c -> DubtitleStatus.nameMatch(c.label) } ?: 0 },
+        )
         val best = sorted.first()
         val second = sorted.getOrNull(1)
         val clearLead = second == null || (best.value.percent - second.value.percent) >= DubtitleStatus.CLEAR_LEAD
+        // A strong 80-100% match is conclusive even when two duplicate addons both score 100%,
+        // so we never stay stuck on "Checking dubtitles... best 100%" waiting for a lead margin.
+        val strongMatchReady =
+            (best.value.percent >= DubtitleStatus.INSTANT_LOCK_PERCENT && snapshotUseful >= DubtitleStatus.INSTANT_LOCK_WORDS) ||
+                (best.value.percent >= DubtitleStatus.AUTO_SWITCH_PERCENT && snapshotUseful >= DubtitleStatus.SWITCH_WORDS)
         val confident = snapshotUseful >= DubtitleStatus.CONFIDENT_WORDS ||
+            strongMatchReady ||
             (snapshotUseful >= DubtitleStatus.SWITCH_WORDS &&
-                best.value.percent >= DubtitleStatus.AUTO_SWITCH_PERCENT &&
+                best.value.percent >= DubtitleStatus.DUBTITLE_PERCENT &&
                 clearLead)
 
         SiftDiagnostics.record(
@@ -423,7 +471,12 @@ internal class SiftDubtitleCoordinator(
         allScores: Map<String, DubtitleScorer.Score>,
     ): Boolean {
         if (bestScore.percent < DubtitleStatus.AUTO_SWITCH_PERCENT) return false
-        if (bestScore.heardWords < DubtitleStatus.SWITCH_WORDS) return false
+        val minWords = if (bestScore.percent >= DubtitleStatus.INSTANT_LOCK_PERCENT) {
+            DubtitleStatus.INSTANT_LOCK_WORDS
+        } else {
+            DubtitleStatus.SWITCH_WORDS
+        }
+        if (bestScore.heardWords < minWords) return false
         val currentUrl = activeSubtitleUrl
         if (currentUrl == bestUrl) return false
         val currentPercent = currentUrl?.let { allScores[it]?.percent }

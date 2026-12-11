@@ -8,10 +8,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.features.sift.SiftLastUsed
+import com.nuvio.app.features.sift.SiftPreferencesRepository
+import com.nuvio.app.features.sift.SiftStreamOrdering
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamsUiState
 import nuvio.composeapp.generated.resources.Res
@@ -37,6 +43,29 @@ fun PlayerSourcesPanel(
     modifier: Modifier = Modifier,
 ) {
     val tokens = MaterialTheme.nuvio
+    val siftSettings by SiftPreferencesRepository.settings.collectAsStateWithLifecycle()
+    val lastUsedRevision by SiftLastUsed.revision.collectAsStateWithLifecycle()
+    val showKey = SiftLastUsed.currentShowKey
+    val orderedStreamsUiState = remember(
+        streamsUiState,
+        showKey,
+        contentTitle,
+        currentSeason,
+        currentEpisode,
+        siftSettings.preferDubSources,
+        siftSettings.lastUsed,
+        lastUsedRevision,
+    ) {
+        SiftStreamOrdering.applyToUiState(
+            uiState = streamsUiState,
+            showKey = showKey,
+            wantedTitle = contentTitle,
+            wantedSeason = currentSeason,
+            wantedEpisode = currentEpisode,
+            preferDubSources = siftSettings.preferDubSources,
+            rememberLastUsed = siftSettings.lastUsed,
+        )
+    }
     val contentLabel = if (currentSeason != null && currentEpisode != null) {
         buildString {
             append(stringResource(Res.string.compose_player_episode_code_full, currentSeason, currentEpisode))
@@ -89,7 +118,7 @@ fun PlayerSourcesPanel(
             Spacer(Modifier.height(16.dp))
 
             PlayerStreamList(
-                streamsUiState = streamsUiState,
+                streamsUiState = orderedStreamsUiState,
                 onStreamSelected = onStreamSelected,
                 modifier = Modifier.weight(1f),
                 currentStream = currentStream,

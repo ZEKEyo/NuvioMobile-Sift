@@ -41,6 +41,7 @@ internal class SiftAudioListener(
     private val isOpening: () -> Boolean = { false },
     private val durationMs: () -> Long = { 0L },
     private val wantsDubtitleAudio: () -> Boolean = { false },
+    private val isAutoDubtitleActive: () -> Boolean = { false },
     private val onHeardWords: (List<HeardWord>) -> Unit = {},
     private val onAudioUnavailable: (String) -> Unit = {},
     private val log: (String) -> Unit = {},
@@ -52,6 +53,9 @@ internal class SiftAudioListener(
     var coveredUntilUs: Long = -1L
         private set
 
+    @Volatile
+    private var coveredFromUs: Long = Long.MAX_VALUE
+
     private val started = atomic(false)
     private val released = atomic(false)
     private val seekGeneration = atomic(0)
@@ -59,6 +63,7 @@ internal class SiftAudioListener(
     private var totalWordsHeard = 0
     private var lastReadFailure: String? = null
     private var unavailableNotified = false
+    private var firstContinuousRead = true
 
     fun start() {
         if (!started.compareAndSet(expect = false, update = true)) return
@@ -66,15 +71,30 @@ internal class SiftAudioListener(
     }
 
     fun onSeek(positionUs: Long) {
+        val prevCoveredFrom = coveredFromUs
+        val prevCoveredUntil = coveredUntilUs
         playheadUs = positionUs
+        // For short skips (e.g. ±10 s) that land inside the already-transcribed window, keep
+        // our decoded coverage intact so we don't needlessly restart FFmpeg or pause playback.
+        if (
+            prevCoveredFrom != Long.MAX_VALUE &&
+            positionUs >= prevCoveredFrom &&
+            positionUs + 3_000_000L <= prevCoveredUntil
+        ) {
+            return
+        }
+        coveredFromUs = Long.MAX_VALUE
         coveredUntilUs = -1L
+        firstContinuousRead = true
         seekGeneration.incrementAndGet()
     }
 
     /** Called when mpv selects or changes the active audio track (e.g. Japanese -> English on Dual Audio). */
     fun onAudioTrackChanged(positionUs: Long) {
         playheadUs = positionUs
+        coveredFromUs = Long.MAX_VALUE
         coveredUntilUs = -1L
+        firstContinuousRead = true
         dubtitleSpotsSampled.value = false
         seekGeneration.incrementAndGet()
     }
@@ -115,7 +135,8 @@ internal class SiftAudioListener(
 
                 val needSift = engine.isListening()
                 val needDubtitle = wantsDubtitleAudio()
-                if (!needSift && !needDubtitle) {
+                val needAutoDub = isAutoDubtitleActive()
+                if (!needSift && !needDubtitle && !needAutoDub) {
                     siftSleepMs(250L)
                     continue
                 }
@@ -197,13 +218,13 @@ internal class SiftAudioListener(
                     continue
                 }
 
-                if (!needSift && !wantsDubtitleAudio()) {
+                if (!needSift && !wantsDubtitleAudio() && !isAutoDubtitleActive()) {
                     siftSleepMs(250L)
                     continue
                 }
 
                 val nowUs = playheadUs
-                val guided = engine.cuesKnown() && !engine.isListenAll() && !wantsDubtitleAudio()
+                val guided = engine.cuesKnown() && !engine.isListenAll() && !wantsDubtitleAudio() && !isAutoDubtitleActive()
                 if (guided) {
                     val scanFrom = max(max(0L, nowUs - 1_000_000L), coveredUntilUs)
                     val scanTo = nowUs + GUIDED_LOOKAHEAD_US
@@ -249,11 +270,13 @@ internal class SiftAudioListener(
                         siftSleepMs(200L)
                         continue
                     }
-                    // Overlap by 2 s so VAD warm-up and window boundaries never slice through a swear.
+                    // Overlap by 2 s so VAD warm-up and window boundaries never slice through a word.
+                    // Start with a snappy 12 s first chunk so large 90 GB streams begin transcribing quickly.
                     val startUs = max(0L, max(nowUs - 1_500_000L, coveredUntilUs - WINDOW_OVERLAP_US))
+                    val spotMs = if (firstContinuousRead) INITIAL_CONTINUOUS_SPOT_MS else CONTINUOUS_SPOT_MS
                     val maxDecodedUs = readSpots(
                         spotsMs = listOf(startUs / 1_000L),
-                        spotMs = CONTINUOUS_SPOT_MS,
+                        spotMs = spotMs,
                         gen = gen,
                         analyzer = an,
                         segmenter = seg,
@@ -261,11 +284,13 @@ internal class SiftAudioListener(
                     if (released.value || seekGeneration.value != gen) continue
                     if (maxDecodedUs >= 0L) {
                         consecutiveFailures = 0
+                        firstContinuousRead = false
+                        if (coveredFromUs == Long.MAX_VALUE) coveredFromUs = startUs
                         // Advance only to the actual decoded PCM timestamp (with a small floor so EOF doesn't spin).
                         val advanced = if (maxDecodedUs > startUs + 2_000_000L) {
                             maxDecodedUs
                         } else {
-                            startUs + CONTINUOUS_SPOT_MS * 1_000L
+                            startUs + spotMs * 1_000L
                         }
                         coveredUntilUs = max(coveredUntilUs, advanced)
                     } else {
@@ -354,7 +379,8 @@ internal class SiftAudioListener(
             if (endUs < playheadUs - 2_000_000L) return
             val wantsForSift = engine.wantsSpeech(startUs, endUs)
             val wantsForDubtitle = wantsDubtitleAudio()
-            if (!wantsForSift && !wantsForDubtitle) return
+            val wantsForAutoDub = isAutoDubtitleActive()
+            if (!wantsForSift && !wantsForDubtitle && !wantsForAutoDub) return
         } else if (!wantsDubtitleAudio()) {
             return
         }
@@ -386,6 +412,7 @@ internal class SiftAudioListener(
         private const val CUE_MARGIN_US = 2_000_000L
         private const val MERGE_GAP_US = 8_000_000L
         private const val MAX_GUIDED_SPOT_MS = 35_000L
+        private const val INITIAL_CONTINUOUS_SPOT_MS = 12_000L
         private const val CONTINUOUS_SPOT_MS = 25_000L
         private const val WINDOW_OVERLAP_US = 2_000_000L
         private const val CONTINUOUS_AHEAD_US = 22_000_000L

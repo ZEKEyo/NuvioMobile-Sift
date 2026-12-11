@@ -329,6 +329,11 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
                 p2pRebufferProgress = p2pRebufferProgress,
                 folded = fold != null,
             )
+            com.nuvio.app.features.sift.dubtitle.AutoDubtitleCaption(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = if (controlsVisible) 88.dp else 28.dp),
+            )
             DubtitleMeter(
                 hidden = isInPip || controlsVisible || showSubtitleModal || showAudioModal || showVideoSettingsModal || showSourcesPanel,
                 modifier = Modifier
@@ -711,6 +716,7 @@ private fun PlayerScreenRuntime.RenderPlayerModals(displayedPositionMs: Long) {
         selectedAddonSubtitle = selectedAddonSubtitle,
         subtitleAutoSyncState = subtitleAutoSyncState,
         onBuiltInSubtitleTrackSelected = { index ->
+            com.nuvio.app.features.sift.dubtitle.AutoDubtitle.active = false
             if (serverSubtitleTracks.isNotEmpty() && index >= 0) {
                 selectServerSubtitleTrack(index)
             } else {
@@ -735,8 +741,19 @@ private fun PlayerScreenRuntime.RenderPlayerModals(displayedPositionMs: Long) {
             selectedSubtitleIndex = -1
             useCustomSubtitles = true
             preferredSubtitleSelectionApplied = true
-            persistAddonSubtitlePreference(addon)
-            attachSelectedAddonSubtitleWithAutoSync(addon.url) // AutoSync hook
+            if (addon.url == com.nuvio.app.features.sift.dubtitle.AutoDubtitle.URL) {
+                if (!com.nuvio.app.features.sift.isSiftSpeechModelReady()) {
+                    com.nuvio.app.core.ui.NuvioToastController.show("Download the English speech model in Settings → Nuvio Sift first")
+                } else {
+                    playerController?.clearExternalSubtitleAndSelect(-1)
+                    com.nuvio.app.features.sift.dubtitle.AutoDubtitle.active = true
+                    com.nuvio.app.core.ui.NuvioToastController.show("Auto-generated dubtitle active (AI look-ahead)")
+                }
+            } else {
+                com.nuvio.app.features.sift.dubtitle.AutoDubtitle.active = false
+                persistAddonSubtitlePreference(addon)
+                attachSelectedAddonSubtitleWithAutoSync(addon.url) // AutoSync hook
+            }
             if (hasBurnedInServerSubtitle) clearServerSubtitleTrack()
         },
         onSubtitleStyleChanged = { style ->

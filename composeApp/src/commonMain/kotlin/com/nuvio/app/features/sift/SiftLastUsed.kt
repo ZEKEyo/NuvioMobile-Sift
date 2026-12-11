@@ -1,6 +1,9 @@
 package com.nuvio.app.features.sift
 
 import kotlin.concurrent.Volatile
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -21,6 +24,10 @@ object SiftLastUsed {
     private const val SOURCE_PREFIX = "sift_last_source_"
     private const val SUBTITLE_PREFIX = "sift_last_subtitle_"
     private val json = Json { ignoreUnknownKeys = true }
+
+    private val _revision = MutableStateFlow(0)
+    /** Increments whenever any last-used source or subtitle is saved so UI re-sorts immediately. */
+    val revision: StateFlow<Int> = _revision.asStateFlow()
 
     /** The show currently playing (set by the player), for the subtitle list. */
     @Volatile
@@ -53,6 +60,7 @@ object SiftLastUsed {
     private fun put(key: String, entry: Entry) {
         runCatching {
             SiftPreferencesRepository.writeString(key, json.encodeToString(entry))
+            _revision.value = _revision.value + 1
         }
     }
 

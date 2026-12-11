@@ -94,4 +94,4 @@ internal fun DubtitleMeter(
     }
 }
 
-private const val RESULT_SHOWN_MS = 6_000L
+private const val RESULT_SHOWN_MS = 4_000L

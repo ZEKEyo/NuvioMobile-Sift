@@ -7,20 +7,20 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /** Snapshot of all Sift settings for reactive UI and engine configuration. */
 data class SiftSettingsSnapshot(
-    val removeProfanity: Boolean = false,
+    val removeProfanity: Boolean = true,
     val muteSwears: Boolean = true,
     val listenToAudio: Boolean = true,
-    val listenToEverything: Boolean = false,
+    val listenToEverything: Boolean = true,
     val expectSwears: Boolean = true,
-    val noisySceneWholeLine: Boolean = true,
-    val headStart: Boolean = false,
-    val disableProfanityForAnime: Boolean = false,
+    val noisySceneWholeLine: Boolean = false,
+    val headStart: Boolean = true,
+    val disableProfanityForAnime: Boolean = true,
     val dubtitles: Boolean = true,
     val dubtitlesAnimeOnly: Boolean = true,
     val dubtitleAutoSwitch: Boolean = true,
     val preferDubSources: Boolean = true,
     val lastUsed: Boolean = true,
-    val subtitlesPerAddon: Int = 3,
+    val subtitlesPerAddon: Int = 0,
     val showPresumedIncorrectSubtitles: Boolean = false,
     val parallelConnectionsEnabled: Boolean = false,
     val parallelConnectionCount: Int = 4,
@@ -87,7 +87,7 @@ object SiftPreferencesRepository {
     val SUBTITLES_PER_ADDON_OPTIONS = listOf(1, 2, 3, 5, 10, 0)
     val PARALLEL_CHUNK_SIZE_KB_OPTIONS = listOf(512, 1024, 2048, 4096, 8192, 16384)
 
-    private val _removeProfanity = MutableStateFlow(false)
+    private val _removeProfanity = MutableStateFlow(true)
     val removeProfanity: StateFlow<Boolean> = _removeProfanity.asStateFlow()
 
     // On by default: muting only happens while Remove Profanity is on.
@@ -97,19 +97,19 @@ object SiftPreferencesRepository {
     private val _listenToAudio = MutableStateFlow(true)
     val listenToAudio: StateFlow<Boolean> = _listenToAudio.asStateFlow()
 
-    private val _listenToEverything = MutableStateFlow(false)
+    private val _listenToEverything = MutableStateFlow(true)
     val listenToEverything: StateFlow<Boolean> = _listenToEverything.asStateFlow()
 
     private val _expectSwears = MutableStateFlow(true)
     val expectSwears: StateFlow<Boolean> = _expectSwears.asStateFlow()
 
-    private val _noisySceneWholeLine = MutableStateFlow(true)
+    private val _noisySceneWholeLine = MutableStateFlow(false)
     val noisySceneWholeLine: StateFlow<Boolean> = _noisySceneWholeLine.asStateFlow()
 
-    private val _headStart = MutableStateFlow(false)
+    private val _headStart = MutableStateFlow(true)
     val headStart: StateFlow<Boolean> = _headStart.asStateFlow()
 
-    private val _disableProfanityForAnime = MutableStateFlow(false)
+    private val _disableProfanityForAnime = MutableStateFlow(true)
     val disableProfanityForAnime: StateFlow<Boolean> = _disableProfanityForAnime.asStateFlow()
 
     private val _dubtitles = MutableStateFlow(true)
@@ -127,7 +127,7 @@ object SiftPreferencesRepository {
     private val _lastUsed = MutableStateFlow(true)
     val lastUsed: StateFlow<Boolean> = _lastUsed.asStateFlow()
 
-    private val _subtitlesPerAddon = MutableStateFlow(3)
+    private val _subtitlesPerAddon = MutableStateFlow(0)
     val subtitlesPerAddon: StateFlow<Int> = _subtitlesPerAddon.asStateFlow()
 
     private val _showPresumedIncorrectSubtitles = MutableStateFlow(false)
@@ -185,20 +185,20 @@ object SiftPreferencesRepository {
     fun ensureLoaded() {
         val profileId = ProfileRepository.activeProfileId
         if (loadedProfileId == profileId) return
-        _removeProfanity.value = load?.invoke(REMOVE_PROFANITY_KEY) ?: false
+        _removeProfanity.value = load?.invoke(REMOVE_PROFANITY_KEY) ?: true
         _muteSwears.value = load?.invoke(MUTE_SWEARS_KEY) ?: true
         _listenToAudio.value = load?.invoke(LISTEN_TO_AUDIO_KEY) ?: true
-        _listenToEverything.value = load?.invoke(LISTEN_TO_EVERYTHING_KEY) ?: false
+        _listenToEverything.value = load?.invoke(LISTEN_TO_EVERYTHING_KEY) ?: true
         _expectSwears.value = load?.invoke(EXPECT_SWEARS_KEY) ?: true
-        _noisySceneWholeLine.value = load?.invoke(NOISY_WHOLE_LINE_KEY) ?: true
-        _headStart.value = load?.invoke(HEAD_START_KEY) ?: false
-        _disableProfanityForAnime.value = load?.invoke(DISABLE_PROFANITY_FOR_ANIME_KEY) ?: false
+        _noisySceneWholeLine.value = load?.invoke(NOISY_WHOLE_LINE_KEY) ?: false
+        _headStart.value = load?.invoke(HEAD_START_KEY) ?: true
+        _disableProfanityForAnime.value = load?.invoke(DISABLE_PROFANITY_FOR_ANIME_KEY) ?: true
         _dubtitles.value = load?.invoke(DUBTITLES_KEY) ?: true
         _dubtitlesAnimeOnly.value = load?.invoke(DUBTITLES_ANIME_ONLY_KEY) ?: true
         _dubtitleAutoSwitch.value = load?.invoke(DUBTITLE_AUTO_SWITCH_KEY) ?: true
         _preferDubSources.value = load?.invoke(PREFER_DUB_SOURCES_KEY) ?: true
         _lastUsed.value = load?.invoke(LAST_USED_KEY) ?: true
-        _subtitlesPerAddon.value = loadString?.invoke(SUBTITLES_PER_ADDON_KEY)?.toIntOrNull()?.coerceIn(0, 50) ?: 3
+        _subtitlesPerAddon.value = loadString?.invoke(SUBTITLES_PER_ADDON_KEY)?.toIntOrNull()?.coerceIn(0, 50) ?: 0
         _showPresumedIncorrectSubtitles.value = load?.invoke(SHOW_PRESUMED_INCORRECT_SUBS_KEY) ?: false
         _parallelConnectionsEnabled.value = load?.invoke(PARALLEL_CONNECTIONS_ENABLED_KEY) ?: false
         _parallelConnectionCount.value = loadString?.invoke(PARALLEL_CONNECTION_COUNT_KEY)?.toIntOrNull()?.coerceIn(2, 12) ?: 4
@@ -258,16 +258,17 @@ object SiftPreferencesRepository {
         setRemoveProfanity(true)
         setMuteSwears(true)
         setListenToAudio(true)
-        setListenToEverything(false)
+        setListenToEverything(true)
         setExpectSwears(true)
-        setNoisySceneWholeLine(true)
-        setHeadStart(false)
+        setNoisySceneWholeLine(false)
+        setHeadStart(true)
+        setDisableProfanityForAnime(true)
         setDubtitles(true)
         setDubtitlesAnimeOnly(true)
         setDubtitleAutoSwitch(true)
         setPreferDubSources(true)
         setLastUsed(true)
-        setSubtitlesPerAddon(3)
+        setSubtitlesPerAddon(0)
         setShowPresumedIncorrectSubtitles(false)
     }
 
