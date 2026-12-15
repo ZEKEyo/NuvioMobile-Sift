@@ -369,7 +369,9 @@ internal class SiftDubtitleCoordinator(
                         }
                         val parsed = if (!downloaded.isNullOrBlank()) {
                             val cues = CleanCue.parse(downloaded)
-                            if (cues.isNotEmpty() && !AutoDubtitle.hasReference()) {
+                            if (cues.isNotEmpty()) {
+                                // AutoDubtitle automatically picks the richest dialogue reference
+                                // and merges signs/SFX from secondary tracks.
                                 AutoDubtitle.setReferenceCues(cues)
                             }
                             DubtitleScorer.cuesToWords(cues)

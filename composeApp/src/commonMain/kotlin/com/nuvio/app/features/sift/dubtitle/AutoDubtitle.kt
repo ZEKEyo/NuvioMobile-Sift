@@ -24,6 +24,7 @@ import com.nuvio.app.features.sift.CleanCue
 import com.nuvio.app.features.sift.HeardWord
 import kotlin.concurrent.Volatile
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -32,15 +33,20 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Nuvio Sift Auto-Generated Dubtitle:
+ * Nuvio Sift Auto-Generated Dubtitle (AI):
  *
- * Uses the on-device speech recogniser's look-ahead transcription (20–30 s ahead of playback)
- * to generate clean, formatted, 2-line English dubtitles in real time whenever no matching
- * dubtitle file exists.
+ * Uses deep look-ahead transcription (up to 50 s ahead of playback) to display complete,
+ * rock-solid 1- or 2-line English dubtitles — never popping in word by word.
  *
- * When original episode subtitles are available (built-in or addon), [setReferenceCues] indexes
- * character names / proper nouns and sentence punctuation so names (e.g. Gon, Killua, Hisoka,
- * Naruto, Konoha) and `?` / `!` / `...` punctuation are restored accurately.
+ * Inspired by DubTitlerr's alignment pipeline (adapted for real-time on-device playback):
+ * - Mines a per-episode glossary of character/place names & multi-word terms from available
+ *   English subtitles (built-in MKV or addon) and restores single-word & 2-word phonetic splits.
+ * - Estimates timing offset between the translated subtitle and English dub audio.
+ * - Snaps high-overlap lines to human-formatted reference text and restores punctuation,
+ *   internal clause commas, multi-speaker dashes, contractions, sound effects (`[sighs]`, `♪`),
+ *   and on-screen signs/titles.
+ * - Filters ASR repetition/hallucination artifacts and exports clean `.srt` transcripts for the
+ *   shared Sift Dubtitle Cache.
  */
 internal object AutoDubtitle {
     const val URL = "sift-auto://dubtitle"
@@ -56,16 +62,63 @@ internal object AutoDubtitle {
         title = "Auto-generated dubtitle (AI)",
     )
 
-    private val refLock = SynchronizedObject()
-    private var referenceCues: List<RefCue> = emptyList()
-    private var globalProperNouns: Map<String, String> = emptyMap()
-    private var globalProperList: List<String> = emptyList()
+    private data class RefCue(
+        val startUs: Long,
+        val endUs: Long,
+        val rawPlain: String,
+        val endingPunct: String?,
+        val isTwoSpeaker: Boolean,
+        val inlineSfx: String?,
+        val properNouns: List<String>,
+        val multiWordNames: List<String>,
+        val contentWords: List<String>,
+        val contentWordSet: Set<String>,
+        val lowerWords: Set<String>,
+    )
+
+    private data class OverlayCue(
+        val startUs: Long,
+        val endUs: Long,
+        val text: String,
+        val isSign: Boolean,
+    )
+
+    private data class BuiltCue(
+        val startUs: Long,
+        val endUs: Long,
+        val words: List<HeardWord>,
+        val formattedRaw: String,
+        val isComplete: Boolean,
+    )
 
     private data class RecordedCue(
         val startUs: Long,
         val endUs: Long,
         val text: String,
     )
+
+    private val refLock = SynchronizedObject()
+    private var referenceCues: List<RefCue> = emptyList()
+    private var overlayCuesByBucket = LinkedHashMap<Long, OverlayCue>()
+    private var overlayCuesSorted: List<OverlayCue> = emptyList()
+    private var globalProperNouns: Map<String, String> = emptyMap()
+    private var globalProperList: List<String> = emptyList()
+    private var globalMultiWordNames: List<Pair<List<String>, String>> = emptyList()
+    private var referenceVersion: Int = 0
+    private var estimatedRefOffsetUs: Long = 0L
+    private var lastOffsetSampleWords: Int = 0
+
+    private val buildLock = SynchronizedObject()
+    private var cachedWordCount: Int = -1
+    private var cachedFirstUs: Long = Long.MIN_VALUE
+    private var cachedLastUs: Long = Long.MIN_VALUE
+    private var cachedCoveredBucket: Long = Long.MIN_VALUE
+    private var cachedRefVersion: Int = -1
+    private var cachedCues: List<BuiltCue> = emptyList()
+    private var lockedCueStartUs: Long = Long.MIN_VALUE
+    private var lockedCueEndUs: Long = Long.MIN_VALUE
+    private var lockedDisplayText: String? = null
+    private var lastPlayheadUs: Long = Long.MIN_VALUE
 
     private val transcriptLock = SynchronizedObject()
     private val recordedCues = LinkedHashMap<Long, RecordedCue>()
@@ -109,14 +162,6 @@ internal object AutoDubtitle {
         return "${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')},${rem.toString().padStart(3, '0')}"
     }
 
-    private data class RefCue(
-        val startUs: Long,
-        val endUs: Long,
-        val endingPunct: String?,
-        val properNouns: List<String>,
-        val lowerWords: Set<String>,
-    )
-
     private val activeState = MutableStateFlow(false)
     val isActiveFlow: StateFlow<Boolean> = activeState.asStateFlow()
 
@@ -125,92 +170,210 @@ internal object AutoDubtitle {
         set(value) {
             field = value
             activeState.value = value
-            if (!value) lineState.value = null
+            if (!value) {
+                lineState.value = null
+                resetDisplayLock()
+            }
         }
 
     private val lineState = MutableStateFlow<String?>(null)
     val line: StateFlow<String?> = lineState.asStateFlow()
 
-    private const val GAP_US = 680_000L
-    private const val MAX_LINE_US = 4_600_000L
+    private const val GAP_US = 580_000L
+    private const val SOFT_GAP_US = 360_000L
+    private const val REF_SPLIT_GAP_US = 220_000L
+    private const val COMMA_PAUSE_US = 320_000L
+    private const val TWO_SPEAKER_PAUSE_US = 240_000L
+    private const val MAX_LINE_US = 4_800_000L
     private const val MAX_LINE_CHARS = 42
-    private const val MAX_CUE_CHARS = 82
-    private const val LEAD_US = 160_000L
-    private const val LINGER_US = 850_000L
-    private const val NAME_WINDOW_US = 8_000_000L
+    private const val MAX_CUE_CHARS = 84
+    private const val LEAD_US = 140_000L
+    private const val LINGER_US = 750_000L
+    private const val COMPLETE_MARGIN_US = 900_000L
+    private const val INCOMPLETE_FALLBACK_DELAY_US = 450_000L
+    private const val DEDUP_WORD_US = 180_000L
+    private const val NAME_WINDOW_US = 10_000_000L
     private const val PUNCT_WINDOW_US = 3_500_000L
+    private const val SNAP_WINDOW_US = 2_800_000L
+    private const val MAX_REF_OFFSET_US = 15_000_000L
     private const val MAX_RECORDED_CUES = 1_500
+
+    private fun resetDisplayLock() {
+        synchronized(buildLock) {
+            lockedCueStartUs = Long.MIN_VALUE
+            lockedCueEndUs = Long.MIN_VALUE
+            lockedDisplayText = null
+            lastPlayheadUs = Long.MIN_VALUE
+        }
+    }
 
     fun clearReference() {
         synchronized(refLock) {
             referenceCues = emptyList()
+            overlayCuesByBucket.clear()
+            overlayCuesSorted = emptyList()
             globalProperNouns = emptyMap()
             globalProperList = emptyList()
+            globalMultiWordNames = emptyList()
+            estimatedRefOffsetUs = 0L
+            lastOffsetSampleWords = 0
+            referenceVersion++
+        }
+        synchronized(buildLock) {
+            cachedWordCount = -1
+            cachedCues = emptyList()
+            lockedCueStartUs = Long.MIN_VALUE
+            lockedCueEndUs = Long.MIN_VALUE
+            lockedDisplayText = null
         }
     }
 
     fun hasReference(): Boolean = synchronized(refLock) { referenceCues.isNotEmpty() }
 
     /**
-     * Indexes proper nouns (character/place names) and ending punctuation from an original
-     * episode subtitle track so AI-transcribed dubtitles restore names and punctuation cleanly.
+     * Indexes proper nouns, multi-word anime terms, punctuation, sound effects (`[sighs]`, `♪`),
+     * and on-screen signs from an English reference subtitle track.
+     *
+     * Automatically upgrades when a fuller dialogue track arrives (e.g. a 350-cue dialogue track
+     * replacing an earlier 12-cue partial track) while merging signs/SFX from all tracks.
      */
     fun setReferenceCues(cues: List<CleanCue>) {
         if (cues.isEmpty()) return
         val midSentenceCounts = HashMap<String, Int>()
         val capitalizedForm = HashMap<String, String>()
         val lowercaseSeen = HashSet<String>()
+        val multiWordMap = LinkedHashMap<String, Pair<List<String>, String>>()
         val parsedRefs = ArrayList<RefCue>(cues.size)
+        val parsedOverlays = ArrayList<OverlayCue>()
 
         for (cue in cues) {
-            val plain = CleanCue.stripTags(cue.text).replace('\n', ' ').trim()
+            val rawText = cue.text
+            val hasAssPosTag = rawText.contains("\\pos(", ignoreCase = true) ||
+                rawText.contains("\\move(", ignoreCase = true)
+            val hasAssTopTag = rawText.contains("\\an8", ignoreCase = true) ||
+                rawText.contains("\\an7", ignoreCase = true) ||
+                rawText.contains("\\an9", ignoreCase = true)
+            val cleanedLines = CleanCue.stripTags(rawText)
+                .replace('\r', '\n')
+                .split('\n')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (cleanedLines.isEmpty()) continue
+            val plain = cleanedLines.joinToString(" ").trim()
             if (plain.isEmpty()) continue
+
+            // Detect standalone sound-effect / song cues: "[sighs]", "(groans)", "♪ ... ♪", "*gasp*"
+            val isStandaloneSfx = isStandaloneSfxOrSong(plain)
+            val isSign = !isStandaloneSfx && (
+                hasAssPosTag ||
+                    isLikelyOnScreenSign(plain) ||
+                    (hasAssTopTag && plain.length <= 45 && !plain.endsWith('?'))
+                )
+            if (isStandaloneSfx || isSign) {
+                val displayOverlay = if (isSign && !plain.startsWith("[") && !plain.startsWith("♪")) {
+                    "[${plain.trim()}]"
+                } else {
+                    plain
+                }
+                parsedOverlays.add(
+                    OverlayCue(
+                        startUs = cue.startUs,
+                        endUs = max(cue.endUs, cue.startUs + 1_200_000L),
+                        text = displayOverlay,
+                        isSign = isSign,
+                    ),
+                )
+                if (isStandaloneSfx || hasAssPosTag) continue
+            }
+
+            // Extract optional inline SDH cue (e.g., "[sighs] I can't believe this.")
+            val inlineSfx = extractInlineSfx(plain)
+            val dialogueOnly = if (inlineSfx != null) {
+                plain.replace(inlineSfx, "").replace(WHITESPACE_REGEX, " ").trim()
+            } else {
+                plain
+            }
+            if (dialogueOnly.isEmpty()) continue
+
+            val isTwoSpeaker = cleanedLines.size >= 2 &&
+                cleanedLines.count { it.startsWith("-") || it.startsWith("–") || it.startsWith("—") } >= 2
             val endingPunct = when {
-                plain.endsWith("?!") || plain.endsWith("!?") -> "?!"
-                plain.endsWith("...") || plain.endsWith("…") -> "…"
-                plain.endsWith("?") -> "?"
-                plain.endsWith("!") -> "!"
+                dialogueOnly.endsWith("?!") || dialogueOnly.endsWith("!?") -> "?!"
+                dialogueOnly.endsWith("...") || dialogueOnly.endsWith("…") -> "…"
+                dialogueOnly.endsWith("?") -> "?"
+                dialogueOnly.endsWith("!") -> "!"
                 else -> null
             }
+
             val cueProper = ArrayList<String>(4)
+            val cueMultiWord = ArrayList<String>(2)
             val cueLowerWords = HashSet<String>()
-            val rawTokens = plain.split(WHITESPACE_REGEX)
+            val cueContentWords = ArrayList<String>(8)
+            val rawTokens = dialogueOnly.split(WHITESPACE_REGEX)
             var sentenceStart = true
+            var prevCapWord: String? = null
+            var prevCapMidSentence = false
+
             for (raw in rawTokens) {
                 val cleaned = raw.trim { !it.isLetterOrDigit() && it != '\'' && it != '-' }
+                var addedCap = false
                 if (cleaned.length >= 2) {
                     val lower = cleaned.lowercase()
                     cueLowerWords.add(lower)
+                    val normContent = normalizeWord(lower)
+                    if (normContent.length >= 3 && normContent !in COMMON_STOP_AND_SHORT) {
+                        cueContentWords.add(normContent)
+                    }
                     val firstIsUpper = cleaned[0].isUpperCase()
                     val isAllCaps = cleaned.length > 2 && cleaned.all { !it.isLetter() || it.isUpperCase() }
                     if (firstIsUpper && !isAllCaps && lower !in COMMON_TITLE_WORDS) {
+                        addedCap = true
                         if (!sentenceStart) {
                             midSentenceCounts[lower] = (midSentenceCounts[lower] ?: 0) + 1
                             capitalizedForm[lower] = cleaned
                             cueProper.add(cleaned)
-                        } else if (cleaned.length >= 4 && lower !in COMMON_SENTENCE_STARTERS) {
+                            if (prevCapWord != null && (prevCapMidSentence || cleaned.length >= 3)) {
+                                val phrase = "$prevCapWord $cleaned"
+                                val key = phrase.lowercase()
+                                val parts = listOf(prevCapWord.lowercase(), lower)
+                                multiWordMap[key] = parts to phrase
+                                cueMultiWord.add(phrase)
+                            }
+                        } else if (cleaned.length >= 3 && lower !in COMMON_SENTENCE_STARTERS) {
                             if (lower !in capitalizedForm) capitalizedForm[lower] = cleaned
                             cueProper.add(cleaned)
                         }
+                        prevCapWord = cleaned
+                        prevCapMidSentence = !sentenceStart
                     } else if (!firstIsUpper) {
                         lowercaseSeen.add(lower)
                     }
                 }
+                if (!addedCap) {
+                    prevCapWord = null
+                    prevCapMidSentence = false
+                }
                 sentenceStart = raw.endsWith('.') || raw.endsWith('?') || raw.endsWith('!') ||
-                    raw.endsWith('…') || raw.endsWith('"') || raw.endsWith(':')
+                    raw.endsWith('…') || raw.endsWith('"') || raw.endsWith(':') || raw == "-"
             }
+
             parsedRefs.add(
                 RefCue(
                     startUs = cue.startUs,
                     endUs = cue.endUs,
+                    rawPlain = cleanedLines.joinToString("\n"),
                     endingPunct = endingPunct,
+                    isTwoSpeaker = isTwoSpeaker,
+                    inlineSfx = inlineSfx,
                     properNouns = cueProper.distinct(),
+                    multiWordNames = cueMultiWord.distinct(),
+                    contentWords = cueContentWords,
+                    contentWordSet = cueContentWords.toSet(),
                     lowerWords = cueLowerWords,
                 ),
             )
         }
 
-        // Keep proper nouns that appeared capitalized mid-sentence (and aren't ordinary lowercase words).
         val globals = HashMap<String, String>()
         for ((lower, count) in midSentenceCounts) {
             if (lower !in lowercaseSeen || count >= 3) {
@@ -218,59 +381,236 @@ internal object AutoDubtitle {
                 if (form.length >= 3) globals[lower] = form
             }
         }
+
         synchronized(refLock) {
-            referenceCues = parsedRefs.sortedBy { it.startUs }
-            globalProperNouns = globals
-            globalProperList = globals.values.toList()
+            var changed = false
+            // Always merge newly discovered signs/SFX/song overlays (e.g., from a dedicated Signs track).
+            for (ov in parsedOverlays) {
+                val bucket = ov.startUs / 400_000L
+                if (bucket !in overlayCuesByBucket) {
+                    overlayCuesByBucket[bucket] = ov
+                    changed = true
+                }
+            }
+            if (changed) {
+                overlayCuesSorted = overlayCuesByBucket.values.sortedBy { it.startUs }
+            }
+            // Upgrade dialogue reference if this track is meaningfully richer than what we currently hold.
+            if (parsedRefs.isNotEmpty() && parsedRefs.size > referenceCues.size) {
+                referenceCues = parsedRefs.sortedBy { it.startUs }
+                globalProperNouns = globals
+                globalProperList = globals.values.toList()
+                globalMultiWordNames = multiWordMap.values.toList()
+                estimatedRefOffsetUs = 0L
+                lastOffsetSampleWords = 0
+                changed = true
+            } else if (globals.isNotEmpty()) {
+                // Still enrich episode glossary with any new proper nouns from secondary tracks.
+                val mergedGlobals = HashMap(globalProperNouns)
+                var glossaryGrew = false
+                for ((k, v) in globals) {
+                    if (k !in mergedGlobals) {
+                        mergedGlobals[k] = v
+                        glossaryGrew = true
+                    }
+                }
+                if (glossaryGrew) {
+                    globalProperNouns = mergedGlobals
+                    globalProperList = mergedGlobals.values.toList()
+                    changed = true
+                }
+            }
+            if (changed) referenceVersion++
         }
     }
 
-    /** Updates the currently visible formatted caption from look-ahead [words] at [playheadUs]. */
-    fun update(words: List<HeardWord>, playheadUs: Long, censor: ((String) -> String)? = null) {
+    /**
+     * Updates the currently visible formatted caption from look-ahead [words] at [playheadUs].
+     *
+     * Pass [coveredUntilUs] from the audio listener so incomplete tail sentences wait until
+     * their final words arrive — eliminating word-by-word pop-in completely.
+     */
+    fun update(
+        words: List<HeardWord>,
+        playheadUs: Long,
+        censor: ((String) -> String)? = null,
+        coveredUntilUs: Long = Long.MAX_VALUE,
+    ) {
         if (!active) return
-        if (words.isEmpty()) {
-            lineState.value = null
+
+        // Detect seeks so display lock clears immediately when the user scrubs.
+        val jumped = synchronized(buildLock) {
+            val prev = lastPlayheadUs
+            lastPlayheadUs = playheadUs
+            prev != Long.MIN_VALUE && abs(playheadUs - prev) > 2_500_000L
+        }
+        if (jumped) {
+            synchronized(buildLock) {
+                lockedCueStartUs = Long.MIN_VALUE
+                lockedCueEndUs = Long.MIN_VALUE
+                lockedDisplayText = null
+            }
+        }
+
+        // Refresh reference-to-dub offset once enough words have been heard.
+        maybeEstimateReferenceOffset(words)
+
+        val cues = getOrBuildCues(words, coveredUntilUs)
+
+        // Find the active dialogue cue at playheadUs.
+        var activeCue: BuiltCue? = null
+        var nextCue: BuiltCue? = null
+        for (i in cues.indices) {
+            val c = cues[i]
+            if (playheadUs >= c.startUs - LEAD_US && playheadUs <= c.endUs + LINGER_US) {
+                activeCue = c
+                nextCue = cues.getOrNull(i + 1)
+            } else if (c.startUs > playheadUs + LINGER_US) {
+                if (nextCue == null) nextCue = c
+                break
+            }
+        }
+
+        // If a newer complete cue has already started, hand over cleanly instead of lingering.
+        val chosenCue = if (
+            nextCue != null &&
+            nextCue.isComplete &&
+            playheadUs >= nextCue.startUs - LEAD_US
+        ) {
+            nextCue
+        } else {
+            activeCue
+        }
+
+        if (chosenCue != null) {
+            // Whole-line gate: if the cue isn't complete yet, hold off briefly until look-ahead
+            // finishes the sentence so words NEVER trickle in one by one!
+            val canShow = chosenCue.isComplete ||
+                playheadUs >= chosenCue.startUs + INCOMPLETE_FALLBACK_DELAY_US
+
+            if (!canShow) {
+                // Keep whatever was locked if still valid; otherwise stay clean while sentence completes.
+                val stillLocked = synchronized(buildLock) {
+                    if (
+                        lockedDisplayText != null &&
+                        playheadUs >= lockedCueStartUs - LEAD_US &&
+                        playheadUs <= lockedCueEndUs + LINGER_US
+                    ) {
+                        lockedDisplayText
+                    } else {
+                        null
+                    }
+                }
+                lineState.value = stillLocked
+                return
+            }
+
+            // Anti-mutation display lock: once a cue is on screen, never mutate it mid-display.
+            val displayText = synchronized(buildLock) {
+                if (
+                    lockedCueStartUs == chosenCue.startUs &&
+                    lockedDisplayText != null &&
+                    playheadUs <= lockedCueEndUs + LINGER_US
+                ) {
+                    lockedDisplayText!!
+                } else {
+                    val raw = chosenCue.formattedRaw
+                    val rendered = if (censor != null) censor(raw) else raw
+                    lockedCueStartUs = chosenCue.startUs
+                    lockedCueEndUs = chosenCue.endUs
+                    lockedDisplayText = rendered
+                    rendered
+                }
+            }
+            lineState.value = displayText
             return
         }
-        val sorted = words.sortedBy { it.startUs }
-        var shownWords: List<HeardWord>? = null
+
+        // No spoken dialogue right now: surface any aligned sound-effect / sign / song cue!
+        val overlayText = findOverlayCueAt(playheadUs)
+        synchronized(buildLock) {
+            lockedCueStartUs = Long.MIN_VALUE
+            lockedCueEndUs = Long.MIN_VALUE
+            lockedDisplayText = null
+        }
+        lineState.value = if (overlayText != null && censor != null) censor(overlayText) else overlayText
+    }
+
+    private fun findOverlayCueAt(playheadUs: Long): String? {
+        val (overlays, offsetUs) = synchronized(refLock) { overlayCuesSorted to estimatedRefOffsetUs }
+        if (overlays.isEmpty()) return null
+        val targetRefUs = playheadUs - offsetUs
+        for (ov in overlays) {
+            if (ov.startUs > targetRefUs + 200_000L) break
+            if (targetRefUs >= ov.startUs - 150_000L && targetRefUs <= ov.endUs + 150_000L) {
+                synchronized(transcriptLock) {
+                    if (recordedCues.size < MAX_RECORDED_CUES) {
+                        val adjStart = max(0L, ov.startUs + offsetUs)
+                        val adjEnd = max(adjStart + 800_000L, ov.endUs + offsetUs)
+                        recordedCues[adjStart / 400_000L] = RecordedCue(adjStart, adjEnd, ov.text)
+                    }
+                }
+                return wrapBalancedTwoLines(ov.text)
+            }
+        }
+        return null
+    }
+
+    private fun getOrBuildCues(words: List<HeardWord>, coveredUntilUs: Long): List<BuiltCue> {
+        if (words.isEmpty()) return emptyList()
+        val refVer = synchronized(refLock) { referenceVersion }
+        val firstUs = words.first().startUs
+        val lastUs = words.last().endUs
+        val coveredBucket = if (coveredUntilUs == Long.MAX_VALUE) Long.MAX_VALUE else coveredUntilUs / 400_000L
+
+        synchronized(buildLock) {
+            if (
+                cachedWordCount == words.size &&
+                cachedFirstUs == firstUs &&
+                cachedLastUs == lastUs &&
+                cachedCoveredBucket == coveredBucket &&
+                cachedRefVersion == refVer
+            ) {
+                return cachedCues
+            }
+        }
+
+        val cleaned = sanitizeHeardWords(words)
+        if (cleaned.isEmpty()) return emptyList()
+
+        val (refEndTimesUs) = synchronized(refLock) {
+            val offset = estimatedRefOffsetUs
+            Pair(referenceCues.map { it.endUs + offset }, Unit)
+        }
+
+        val rawBuckets = ArrayList<List<HeardWord>>()
         var cueStart = 0L
         var cueEnd = 0L
         var currentChars = 0
         val bucket = ArrayList<HeardWord>(16)
 
-        fun closeBucket() {
+        fun flushBucket() {
             if (bucket.isNotEmpty()) {
-                val cueWords = bucket.toList()
-                val formatted = formatCue(
-                    words = cueWords,
-                    startUs = cueWords.first().startUs,
-                    endUs = cueWords.last().endUs,
-                    censor = null, // keep raw transcript clean for SRT export; censor on display below
-                )
-                if (formatted.isNotEmpty()) {
-                    synchronized(transcriptLock) {
-                        if (recordedCues.size < MAX_RECORDED_CUES) {
-                            recordedCues[cueStart / 400_000L] = RecordedCue(cueStart, cueEnd, formatted)
-                        }
-                    }
-                }
-                if (playheadUs >= cueStart - LEAD_US && playheadUs <= cueEnd + LINGER_US) {
-                    shownWords = cueWords
-                }
+                rawBuckets.add(bucket.toList())
+                bucket.clear()
+                currentChars = 0
             }
-            bucket.clear()
-            currentChars = 0
         }
 
-        for (w in sorted) {
+        for (w in cleaned) {
             val len = w.text.length
+            val gap = if (bucket.isEmpty()) 0L else w.startUs - cueEnd
+            val nearRefBoundary = gap >= REF_SPLIT_GAP_US &&
+                bucket.size >= 4 &&
+                hasNearbyTimestamp(refEndTimesUs, cueEnd, 450_000L)
             val breaks = bucket.isEmpty() ||
-                w.startUs - cueEnd > GAP_US ||
+                gap > GAP_US ||
+                (gap > SOFT_GAP_US && (currentChars >= 38 || cueEnd - cueStart >= 2_600_000L)) ||
+                nearRefBoundary ||
                 w.endUs - cueStart > MAX_LINE_US ||
                 currentChars + 1 + len > MAX_CUE_CHARS
             if (breaks) {
-                closeBucket()
+                flushBucket()
                 cueStart = w.startUs
             } else {
                 currentChars += 1
@@ -279,76 +619,325 @@ internal object AutoDubtitle {
             currentChars += len
             cueEnd = w.endUs
         }
-        closeBucket()
+        flushBucket()
 
-        val activeWords = shownWords
-        if (activeWords == null) {
-            lineState.value = null
-            return
+        val built = ArrayList<BuiltCue>(rawBuckets.size)
+        for (i in rawBuckets.indices) {
+            val cueWords = rawBuckets[i]
+            val startUs = cueWords.first().startUs
+            val endUs = cueWords.last().endUs
+            val charSum = cueWords.sumOf { it.text.length + 1 }
+            val hasNext = i < rawBuckets.lastIndex
+            val isComplete = hasNext ||
+                coveredUntilUs == Long.MAX_VALUE ||
+                coveredUntilUs >= endUs + COMPLETE_MARGIN_US ||
+                charSum >= 70 ||
+                (endUs - startUs) >= 4_200_000L
+
+            val formatted = formatCue(
+                words = cueWords,
+                startUs = startUs,
+                endUs = endUs,
+                censor = null, // keep SRT transcript uncensored; censor on display
+            )
+            if (formatted.isEmpty()) continue
+            val builtCue = BuiltCue(startUs, endUs, cueWords, formatted, isComplete)
+            built.add(builtCue)
+            if (isComplete) {
+                synchronized(transcriptLock) {
+                    if (recordedCues.size < MAX_RECORDED_CUES) {
+                        recordedCues[startUs / 400_000L] = RecordedCue(startUs, endUs, formatted)
+                    }
+                }
+            }
         }
-        val formatted = formatCue(
-            words = activeWords,
-            startUs = activeWords.first().startUs,
-            endUs = activeWords.last().endUs,
-            censor = censor,
-        )
-        lineState.value = formatted
+
+        synchronized(buildLock) {
+            cachedWordCount = words.size
+            cachedFirstUs = firstUs
+            cachedLastUs = lastUs
+            cachedCoveredBucket = coveredBucket
+            cachedRefVersion = refVer
+            cachedCues = built
+        }
+        return built
     }
 
-    /** Formats a single spoken cue using contractions, proper-noun alignment, punctuation, and 2-line wrap. */
+    /**
+     * Sorts, removes overlapping-window duplicate words, collapses ASR stutter loops
+     * (DubTitlerr hallucination filter), and strips lone filler artifacts.
+     */
+    private fun sanitizeHeardWords(words: List<HeardWord>): List<HeardWord> {
+        val sorted = if (isSortedByStart(words)) words else words.sortedBy { it.startUs }
+        val out = ArrayList<HeardWord>(sorted.size)
+        var repeatCount = 0
+        var lastLower = ""
+        for (w in sorted) {
+            val trimmed = w.text.trim()
+            if (trimmed.isEmpty()) continue
+            val lower = trimmed.lowercase()
+            val prev = out.lastOrNull()
+            if (prev != null) {
+                // Overlapping 2 s window dedup: same word within 180 ms is the exact same spoken word.
+                if (abs(w.startUs - prev.startUs) <= DEDUP_WORD_US && lower == lastLower) {
+                    continue
+                }
+                // Collapse hallucinated repetition loops ("the the the the", "no no no no no").
+                if (lower == lastLower && w.startUs - prev.endUs <= 500_000L) {
+                    repeatCount++
+                    val maxAllowed = if (lower in ALLOWED_EMPHASIS_REPEATS) 3 else 1
+                    if (repeatCount >= maxAllowed) continue
+                } else {
+                    repeatCount = 0
+                }
+            } else {
+                repeatCount = 0
+            }
+            out.add(if (trimmed === w.text) w else HeardWord(w.startUs, w.endUs, trimmed, w.exactEdges))
+            lastLower = lower
+        }
+        return out
+    }
+
+    private fun isSortedByStart(words: List<HeardWord>): Boolean {
+        for (i in 1 until words.size) {
+            if (words[i].startUs < words[i - 1].startUs) return false
+        }
+        return true
+    }
+
+    private fun hasNearbyTimestamp(sortedUs: List<Long>, targetUs: Long, toleranceUs: Long): Boolean {
+        if (sortedUs.isEmpty()) return false
+        val idx = sortedUs.binarySearch(targetUs).let { if (it >= 0) it else -it - 1 }
+        if (idx < sortedUs.size && abs(sortedUs[idx] - targetUs) <= toleranceUs) return true
+        if (idx > 0 && abs(sortedUs[idx - 1] - targetUs) <= toleranceUs) return true
+        return false
+    }
+
+    /**
+     * Estimates the timing offset (`heardUs - refUs`) between the English dub audio and the
+     * reference subtitle track so translated subs shifted by intros/recaps align cleanly.
+     */
+    private fun maybeEstimateReferenceOffset(words: List<HeardWord>) {
+        if (words.size < 14) return
+        val refs = synchronized(refLock) {
+            if (referenceCues.isEmpty() || words.size - lastOffsetSampleWords < 20) return
+            lastOffsetSampleWords = words.size
+            referenceCues
+        }
+        val diffs = ArrayList<Long>(32)
+        val sample = if (words.size > 80) words.subList(words.size - 80, words.size) else words
+        for (w in sample) {
+            val norm = normalizeWord(w.text)
+            if (norm.length < 4 || norm in COMMON_STOP_AND_SHORT) continue
+            for (ref in refs) {
+                if (ref.startUs > w.startUs + MAX_REF_OFFSET_US) break
+                if (ref.endUs < w.startUs - MAX_REF_OFFSET_US) continue
+                if (norm in ref.contentWordSet) {
+                    val diff = w.startUs - ref.startUs
+                    if (abs(diff) <= MAX_REF_OFFSET_US) diffs.add(diff)
+                }
+            }
+        }
+        if (diffs.size < 6) return
+        // Cluster around the densest 1.2 s bucket (offset voting).
+        diffs.sort()
+        var bestCount = 0
+        var bestCenter = 0L
+        var left = 0
+        for (right in diffs.indices) {
+            while (diffs[right] - diffs[left] > 1_200_000L) left++
+            val count = right - left + 1
+            if (count > bestCount) {
+                bestCount = count
+                bestCenter = diffs[(left + right) / 2]
+            }
+        }
+        if (bestCount >= 4) {
+            synchronized(refLock) {
+                if (abs(bestCenter - estimatedRefOffsetUs) >= 400_000L) {
+                    estimatedRefOffsetUs = bestCenter
+                    referenceVersion++
+                }
+            }
+        }
+    }
+
+    /**
+     * Formats a single spoken cue using reference snapping (for near-identical lines),
+     * 1-word & 2-word glossary restoration, internal commas, multi-speaker dashes,
+     * punctuation, inline SFX, and balanced 2-line wrapping.
+     */
     internal fun formatCue(
         words: List<HeardWord>,
         startUs: Long,
         endUs: Long,
         censor: ((String) -> String)? = null,
     ): String {
-        val (localProper, globalMap, globalList, matchedPunct) = synchronized(refLock) {
+        if (words.isEmpty()) return ""
+        // Drop lone stray filler syllables ("uh", "um", "hm") during music/silence.
+        if (words.size == 1 && words[0].text.lowercase() in NOISE_FILLER_WORDS) return ""
+
+        val spokenLower = words.map { it.text.trim().lowercase() }.filter { it.isNotEmpty() }
+        if (spokenLower.isEmpty()) return ""
+        val spokenContent = spokenLower.map(::normalizeWord).filter { it.length >= 3 && it !in COMMON_STOP_AND_SHORT }
+        val spokenContentSet = spokenContent.toSet()
+
+        val refCtx = synchronized(refLock) {
+            val adjStart = startUs - estimatedRefOffsetUs
+            val adjEnd = endUs - estimatedRefOffsetUs
             val localNames = LinkedHashSet<String>()
-            val spokenSet = words.map { it.text.lowercase() }.toSet()
+            val localMulti = ArrayList<Pair<List<String>, String>>()
             var bestPunct: String? = null
             var bestPunctOverlap = -1
+            var bestSnapRef: RefCue? = null
+            var bestSnapScore = 0.0
+            var bestTwoSpeaker = false
+            var matchedInlineSfx: String? = null
+
             for (ref in referenceCues) {
-                if (ref.startUs > endUs + NAME_WINDOW_US) break
-                if (ref.endUs < startUs - NAME_WINDOW_US) continue
+                if (ref.startUs > adjEnd + NAME_WINDOW_US) break
+                if (ref.endUs < adjStart - NAME_WINDOW_US) continue
                 localNames.addAll(ref.properNouns)
-                if (
-                    ref.endingPunct != null &&
-                    ref.endUs >= startUs - PUNCT_WINDOW_US &&
-                    ref.startUs <= endUs + PUNCT_WINDOW_US
-                ) {
-                    val overlap = spokenSet.count { it in ref.lowerWords }
-                    if (overlap > bestPunctOverlap) {
+                for (mw in ref.multiWordNames) {
+                    val parts = mw.lowercase().split(' ').filter { it.isNotEmpty() }
+                    if (parts.size == 2) localMulti.add(parts to mw)
+                }
+
+                if (ref.endUs >= adjStart - PUNCT_WINDOW_US && ref.startUs <= adjEnd + PUNCT_WINDOW_US) {
+                    val overlap = spokenLower.count { it in ref.lowerWords }
+                    if (ref.endingPunct != null && overlap > bestPunctOverlap) {
                         bestPunctOverlap = overlap
                         bestPunct = ref.endingPunct
                     }
+                    if (ref.isTwoSpeaker && abs(ref.startUs - adjStart) <= SNAP_WINDOW_US) {
+                        bestTwoSpeaker = true
+                    }
+                    if (ref.inlineSfx != null && matchedInlineSfx == null && abs(ref.startUs - adjStart) <= SNAP_WINDOW_US) {
+                        matchedInlineSfx = ref.inlineSfx
+                    }
+                }
+
+                // High-overlap reference snap candidate: within ±2.8 s after offset alignment.
+                if (
+                    spokenContentSet.size >= 3 &&
+                    ref.contentWordSet.size >= 3 &&
+                    ref.endUs >= adjStart - SNAP_WINDOW_US &&
+                    ref.startUs <= adjEnd + SNAP_WINDOW_US
+                ) {
+                    val shared = spokenContentSet.count { it in ref.contentWordSet }
+                    if (shared >= 3) {
+                        val spokenRecall = shared.toDouble() / spokenContentSet.size
+                        val refRecall = shared.toDouble() / ref.contentWordSet.size
+                        val wordRatio = ref.lowerWords.size.toDouble() / spokenLower.size.coerceAtLeast(1)
+                        if (spokenRecall >= 0.72 && refRecall >= 0.60 && wordRatio in 0.65..1.45) {
+                            val timeDistPenalty = abs(ref.startUs - adjStart) / 10_000_000.0
+                            val score = spokenRecall + refRecall - timeDistPenalty
+                            if (score > bestSnapScore) {
+                                bestSnapScore = score
+                                bestSnapRef = ref
+                            }
+                        }
+                    }
                 }
             }
-            Quad(localNames.toList(), globalProperNouns, globalProperList, bestPunct)
+            RefContext(
+                localProper = localNames.toList(),
+                localMultiWord = localMulti,
+                globalMap = globalProperNouns,
+                globalList = globalProperList,
+                globalMultiWord = globalMultiWordNames,
+                matchedPunct = bestPunct,
+                snapRef = bestSnapRef,
+                twoSpeaker = bestTwoSpeaker,
+                inlineSfx = matchedInlineSfx,
+            )
+        }
+
+        // If the reference subtitle already matches the spoken dub line closely, use its clean
+        // human punctuation, casing, missing little words, and formatting directly!
+        val snapped = refCtx.snapRef
+        if (snapped != null) {
+            val cleanRef = snapped.rawPlain.trim()
+            if (cleanRef.isNotEmpty()) {
+                val finalSnapped = if (censor != null) censor(cleanRef) else cleanRef
+                return if (finalSnapped.contains('\n')) finalSnapped else wrapBalancedTwoLines(finalSnapped)
+            }
+        }
+
+        val allMultiWord = if (refCtx.localMultiWord.isNotEmpty()) {
+            refCtx.localMultiWord + refCtx.globalMultiWord
+        } else {
+            refCtx.globalMultiWord
         }
 
         val tokens = ArrayList<String>(words.size)
-        for (i in words.indices) {
+        val pauseBeforeToken = ArrayList<Long>(words.size)
+        var i = 0
+        while (i < words.size) {
             val raw = words[i].text.trim()
-            if (raw.isEmpty()) continue
+            if (raw.isEmpty()) {
+                i++
+                continue
+            }
+            val gapBefore = if (i > 0) words[i].startUs - words[i - 1].endUs else 0L
             val lower = raw.lowercase()
+
+            // 1) Try 2-word phrase match (e.g. "leaf village" -> "Leaf Village") OR 2-word split
+            //    of a single anime proper noun (e.g. "he soca" -> "Hisoka", "gen eye" -> "Gennai").
+            if (i + 1 < words.size) {
+                val nextRaw = words[i + 1].text.trim()
+                val nextLower = nextRaw.lowercase()
+                if (nextLower.isNotEmpty()) {
+                    val multiMatch = allMultiWord.firstOrNull { (parts, _) ->
+                        parts.size == 2 && parts[0] == lower && parts[1] == nextLower
+                    }?.second
+                    if (multiMatch != null) {
+                        tokens.add(multiMatch)
+                        pauseBeforeToken.add(gapBefore)
+                        i += 2
+                        continue
+                    }
+                    val merged = lower + nextLower
+                    if (
+                        merged.length >= 5 &&
+                        lower !in COMMON_STOP_AND_SHORT &&
+                        nextLower !in COMMON_STOP_AND_SHORT
+                    ) {
+                        val mergedProper = findClosestProperNoun(
+                            lower = merged,
+                            candidates = refCtx.localProper,
+                            allowShort = false,
+                            allowPhonetic = true,
+                        )
+                        if (mergedProper != null) {
+                            tokens.add(mergedProper)
+                            pauseBeforeToken.add(gapBefore)
+                            i += 2
+                            continue
+                        }
+                    }
+                }
+            }
+
+            // 2) Contraction & informal dub normalization.
             var token = CONTRACTIONS[lower] ?: if (lower == "i" || lower.startsWith("i'")) {
                 "I" + lower.drop(1)
             } else {
                 lower
             }
 
-            // 1) Exact match against local or episode proper nouns.
-            val exactLocal = localProper.firstOrNull { it.equals(lower, ignoreCase = true) }
-            val exactGlobal = globalMap[lower]
+            // 3) Single-word proper noun restoration (exact local -> exact global -> fuzzy/phonetic).
+            val exactLocal = refCtx.localProper.firstOrNull { it.equals(lower, ignoreCase = true) }
+            val exactGlobal = refCtx.globalMap[lower]
             if (exactLocal != null) {
                 token = exactLocal
             } else if (exactGlobal != null) {
                 token = exactGlobal
             } else if (lower.length >= 3 && lower !in COMMON_STOP_AND_SHORT) {
-                // 2) Fuzzy edit-distance match against local reference names within ±8 s.
-                val fuzzyLocal = findClosestProperNoun(lower, localProper, allowShort = true)
+                val fuzzyLocal = findClosestProperNoun(lower, refCtx.localProper, allowShort = true, allowPhonetic = true)
                 val fuzzyGlobal = if (fuzzyLocal == null && lower.length >= 5) {
-                    findClosestProperNoun(lower, globalList, allowShort = false)
+                    findClosestProperNoun(lower, refCtx.globalList, allowShort = false, allowPhonetic = false)
                 } else {
                     null
                 }
@@ -358,42 +947,199 @@ internal object AutoDubtitle {
                     token = fuzzyGlobal
                 }
             }
+
             tokens.add(token)
+            pauseBeforeToken.add(gapBefore)
+            i++
         }
 
         if (tokens.isEmpty()) return ""
-        tokens[0] = tokens[0].replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-        var joined = tokens.joinToString(" ")
+
+        // Multi-speaker formatting when aligned with a 2-speaker reference cue & internal pause.
+        if (refCtx.twoSpeaker && tokens.size >= 4) {
+            var splitIdx = -1
+            var maxPause = TWO_SPEAKER_PAUSE_US
+            for (idx in 1 until tokens.lastIndex) {
+                val p = pauseBeforeToken[idx]
+                if (p >= maxPause) {
+                    maxPause = p
+                    splitIdx = idx
+                }
+            }
+            if (splitIdx in 1 until tokens.size) {
+                val firstPart = finalizeSentence(tokens.subList(0, splitIdx), null, censor)
+                val secondPart = finalizeSentence(tokens.subList(splitIdx, tokens.size), refCtx.matchedPunct, censor)
+                if (firstPart.isNotEmpty() && secondPart.isNotEmpty()) {
+                    return "- $firstPart\n- $secondPart"
+                }
+            }
+        }
+
+        // Insert natural internal commas on discourse starters or mid-cue pauses >= 320 ms.
+        val punctuated = ArrayList<String>(tokens.size)
+        for (idx in tokens.indices) {
+            var t = tokens[idx]
+            if (idx == 0) {
+                t = t.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+                if (tokens.size >= 3 && t.lowercase() in COMMA_STARTERS && !t.endsWith(',')) {
+                    t += ","
+                }
+            } else {
+                val pause = pauseBeforeToken[idx]
+                if (pause >= COMMA_PAUSE_US && punctuated.isNotEmpty()) {
+                    val prev = punctuated.last()
+                    if (prev.lastOrNull()?.let { it !in ",.?!…" } == true && prev.lowercase() !in NO_COMMA_BEFORE_BREAK) {
+                        punctuated[punctuated.lastIndex] = "$prev,"
+                    }
+                }
+                if (idx == tokens.lastIndex && tokens.size >= 3 && t.lowercase() in TAG_QUESTIONS) {
+                    val prev = punctuated.last()
+                    if (prev.lastOrNull()?.let { it !in ",.?!…" } == true) {
+                        punctuated[punctuated.lastIndex] = "$prev,"
+                    }
+                }
+            }
+            punctuated.add(t)
+        }
+
+        var joined = punctuated.joinToString(" ")
         if (censor != null) joined = censor(joined)
 
-        // Punctuation: prefer aligned reference cue punctuation, else infer question vs statement.
+        // Ending punctuation: aligned reference cue -> tag question -> question starter -> period.
         val lastChar = joined.lastOrNull()
         if (lastChar != null && lastChar !in ".?!…") {
             val firstLower = tokens.first().lowercase()
+            val lastLower = tokens.last().lowercase()
             val punct = when {
-                matchedPunct != null -> matchedPunct
+                refCtx.matchedPunct != null -> refCtx.matchedPunct
+                lastLower in TAG_QUESTIONS && tokens.size >= 2 -> "?"
                 firstLower in QUESTION_STARTERS && tokens.size >= 2 -> "?"
                 else -> "."
             }
             joined += punct
         }
 
-        return wrapBalancedTwoLines(joined)
+        // Prepend inline SDH sound effect (e.g. "[sighs]") if matched on this exact line.
+        val sfx = refCtx.inlineSfx
+        val wrapped = wrapBalancedTwoLines(joined)
+        return if (sfx != null && !wrapped.contains(sfx) && !wrapped.contains('\n')) {
+            "$sfx\n$wrapped"
+        } else {
+            wrapped
+        }
+    }
+
+    private fun finalizeSentence(
+        part: List<String>,
+        punctHint: String?,
+        censor: ((String) -> String)?,
+    ): String {
+        if (part.isEmpty()) return ""
+        val copy = part.toMutableList()
+        copy[0] = copy[0].replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        var text = copy.joinToString(" ")
+        if (censor != null) text = censor(text)
+        val last = text.lastOrNull()
+        if (last != null && last !in ".?!…") {
+            val punct = when {
+                punctHint != null -> punctHint
+                copy.first().lowercase() in QUESTION_STARTERS && copy.size >= 2 -> "?"
+                else -> "."
+            }
+            text += punct
+        }
+        return text
+    }
+
+    private fun isStandaloneSfxOrSong(plain: String): Boolean {
+        if (plain.contains('♪') || plain.contains('♫')) return true
+        val trimmed = plain.trim()
+        if (trimmed.length < 3 || trimmed.length > 64) return false
+        return (trimmed.startsWith('[') && trimmed.endsWith(']')) ||
+            (trimmed.startsWith('(') && trimmed.endsWith(')')) ||
+            (trimmed.startsWith('*') && trimmed.endsWith('*'))
+    }
+
+    private fun isLikelyOnScreenSign(plain: String): Boolean {
+        val trimmed = plain.trim()
+        if (trimmed.startsWith("Sign:", ignoreCase = true) || trimmed.startsWith("Title:", ignoreCase = true)) {
+            return true
+        }
+        if (trimmed.length !in 4..42) return false
+        var letters = 0
+        var uppers = 0
+        for (c in trimmed) {
+            if (c.isLetter()) {
+                letters++
+                if (c.isUpperCase()) uppers++
+            }
+        }
+        return letters >= 4 && uppers == letters && !trimmed.endsWith('?')
+    }
+
+    private fun extractInlineSfx(plain: String): String? {
+        val openBracket = plain.indexOf('[')
+        if (openBracket >= 0) {
+            val close = plain.indexOf(']', openBracket + 1)
+            if (close > openBracket + 2 && close - openBracket <= 28) {
+                return plain.substring(openBracket, close + 1)
+            }
+        }
+        val openParen = plain.indexOf('(')
+        if (openParen >= 0) {
+            val close = plain.indexOf(')', openParen + 1)
+            if (close > openParen + 2 && close - openParen <= 28) {
+                return plain.substring(openParen, close + 1)
+            }
+        }
+        return null
+    }
+
+    private fun normalizeWord(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (c in raw) {
+            if (c.isLetterOrDigit() || c == '\'') sb.append(c.lowercaseChar())
+        }
+        return sb.toString()
+    }
+
+    /** Consonant skeleton for phonetic matching of anime names (e.g. "hisoka" -> "hsk", "killua" -> "kl"). */
+    private fun phoneticSkeleton(lower: String): String {
+        val sb = StringBuilder(lower.length)
+        var prev = '\u0000'
+        for (i in lower.indices) {
+            val mapped = when (val c = lower[i]) {
+                'c', 'q' -> 'k'
+                'z' -> 's'
+                'w' -> 'v'
+                'y' -> if (i == 0) 'y' else continue
+                'a', 'e', 'i', 'o', 'u', 'h' -> if (i == 0) c else continue
+                else -> if (c.isLetter()) c else continue
+            }
+            if (mapped != prev) {
+                sb.append(mapped)
+                prev = mapped
+            }
+        }
+        return sb.toString()
     }
 
     private fun wrapBalancedTwoLines(text: String): String {
         if (text.length <= MAX_LINE_CHARS) return text
         val mid = text.length / 2
         var bestSplit = -1
-        var bestDist = Int.MAX_VALUE
+        var bestScore = Int.MAX_VALUE
         for (i in text.indices) {
             if (text[i] == ' ') {
                 val left = i
                 val right = text.length - i - 1
                 if (left <= MAX_LINE_CHARS && right <= MAX_LINE_CHARS) {
-                    val dist = abs(i - mid)
-                    if (dist < bestDist) {
-                        bestDist = dist
+                    var score = abs(i - mid)
+                    // Prefer breaking right after a comma or sentence mark when close to center.
+                    val prevChar = if (i > 0) text[i - 1] else ' '
+                    if (prevChar in ",.?!…;:") score -= 6
+                    if (score < bestScore) {
+                        bestScore = score
                         bestSplit = i
                     }
                 }
@@ -402,7 +1148,6 @@ internal object AutoDubtitle {
         if (bestSplit > 0) {
             return text.substring(0, bestSplit) + "\n" + text.substring(bestSplit + 1)
         }
-        // Fallback: split at last space before MAX_LINE_CHARS.
         val split = text.lastIndexOf(' ', MAX_LINE_CHARS)
         return if (split > 0) {
             text.substring(0, split) + "\n" + text.substring(split + 1)
@@ -411,7 +1156,12 @@ internal object AutoDubtitle {
         }
     }
 
-    private fun findClosestProperNoun(lower: String, candidates: List<String>, allowShort: Boolean): String? {
+    private fun findClosestProperNoun(
+        lower: String,
+        candidates: List<String>,
+        allowShort: Boolean,
+        allowPhonetic: Boolean,
+    ): String? {
         if (candidates.isEmpty()) return null
         val maxDist = when {
             lower.length >= 6 -> 2
@@ -419,17 +1169,26 @@ internal object AutoDubtitle {
             allowShort && lower.length == 3 -> 1
             else -> return null
         }
+        val lowerSkeleton = if (allowPhonetic && lower.length >= 4) phoneticSkeleton(lower) else ""
         var best: String? = null
         var bestDist = maxDist + 1
         for (cand in candidates) {
             val candLower = cand.lowercase()
-            if (abs(candLower.length - lower.length) > maxDist) continue
-            // Require same starting letter for short words to prevent false swaps like "not" -> "Gon".
-            if (lower.length <= 4 && candLower.firstOrNull() != lower.firstOrNull()) continue
-            val d = levenshtein(lower, candLower, bestDist)
-            if (d < bestDist) {
-                bestDist = d
-                best = cand
+            if (abs(candLower.length - lower.length) <= maxDist) {
+                if (lower.length > 4 || candLower.firstOrNull() == lower.firstOrNull()) {
+                    val d = levenshtein(lower, candLower, bestDist)
+                    if (d < bestDist) {
+                        bestDist = d
+                        best = cand
+                    }
+                }
+            }
+            if (best == null && allowPhonetic && lowerSkeleton.length >= 3 && candLower.length >= 4) {
+                val candSkel = phoneticSkeleton(candLower)
+                if (candSkel.length >= 3 && candSkel == lowerSkeleton && abs(candLower.length - lower.length) <= 3) {
+                    best = cand
+                    bestDist = maxDist
+                }
             }
         }
         return best
@@ -459,9 +1218,34 @@ internal object AutoDubtitle {
         return prev[n]
     }
 
-    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+    private data class RefContext(
+        val localProper: List<String>,
+        val localMultiWord: List<Pair<List<String>, String>>,
+        val globalMap: Map<String, String>,
+        val globalList: List<String>,
+        val globalMultiWord: List<Pair<List<String>, String>>,
+        val matchedPunct: String?,
+        val snapRef: RefCue?,
+        val twoSpeaker: Boolean,
+        val inlineSfx: String?,
+    )
 
     private val WHITESPACE_REGEX = Regex("\\s+")
+
+    private val NOISE_FILLER_WORDS = setOf("uh", "um", "hm", "hmm", "mm", "er")
+
+    private val ALLOWED_EMPHASIS_REPEATS = setOf("no", "wait", "stop", "hey", "go", "run", "yes", "yeah", "ha", "oh")
+
+    private val COMMA_STARTERS = setOf(
+        "hey", "wait", "well", "look", "listen", "actually", "oh", "no", "yes", "yeah",
+        "sorry", "please", "okay", "alright", "fine", "sure", "wow", "whoa", "man", "dude",
+    )
+
+    private val TAG_QUESTIONS = setOf("right", "huh", "eh", "okay")
+
+    private val NO_COMMA_BEFORE_BREAK = setOf(
+        "the", "a", "an", "to", "of", "in", "on", "at", "for", "with", "my", "your", "his", "her", "our", "their",
+    )
 
     private val CONTRACTIONS = mapOf(
         "im" to "I'm", "ive" to "I've", "ill" to "I'll", "id" to "I'd",
@@ -470,14 +1254,17 @@ internal object AutoDubtitle {
         "werent" to "weren't", "wouldnt" to "wouldn't", "couldnt" to "couldn't", "shouldnt" to "shouldn't",
         "havent" to "haven't", "hasnt" to "hasn't", "hadnt" to "hadn't",
         "thats" to "that's", "whats" to "what's", "whos" to "who's", "wheres" to "where's",
+        "whens" to "when's", "whys" to "why's", "hows" to "how's",
         "hes" to "he's", "shes" to "she's", "its" to "it's", "youre" to "you're",
         "theyre" to "they're", "weve" to "we've", "youve" to "you've", "theyve" to "they've",
         "theres" to "there's", "heres" to "here's", "lets" to "let's", "aint" to "ain't",
-        "youll" to "you'll", "theyll" to "they'll", "well" to "well", "youd" to "you'd",
+        "youll" to "you'll", "theyll" to "they'll", "youd" to "you'd", "theyd" to "they'd",
+        "hed" to "he'd", "shed" to "she'd", "hell" to "he'll", "shell" to "she'll",
+        "cmon" to "c'mon", "yall" to "y'all", "maam" to "ma'am", "oclock" to "o'clock",
     )
 
     private val QUESTION_STARTERS = setOf(
-        "what", "what's", "where", "where's", "when", "why", "who", "who's", "how",
+        "what", "what's", "where", "where's", "when", "when's", "why", "why's", "who", "who's", "how", "how's",
         "do", "does", "did", "don't", "doesn't", "didn't",
         "are", "is", "was", "were", "aren't", "isn't", "wasn't", "weren't",
         "can", "could", "would", "will", "should", "can't", "couldn't", "wouldn't", "won't",

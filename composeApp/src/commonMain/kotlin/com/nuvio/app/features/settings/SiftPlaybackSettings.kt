@@ -147,7 +147,7 @@ internal fun NuvioSiftSettingsPage(isTablet: Boolean) {
                 SettingsGroupDivider(isTablet = isTablet)
                 SettingsSwitchRow(
                     title = "Disable profanity filter for anime",
-                    description = "Turns off profanity censoring and muting when watching anime, while keeping audio listening, AudioSync, and Dubtitles active.",
+                    description = "Turns off profanity censoring and muting on anime. Dubtitles and AI Auto-Dubtitle run independently and are never affected by profanity settings.",
                     checked = settings.disableProfanityForAnime,
                     enabled = enabled && settings.removeProfanity,
                     isTablet = isTablet,
@@ -159,9 +159,33 @@ internal fun NuvioSiftSettingsPage(isTablet: Boolean) {
         // 3. Dubtitles & Subtitles
         SettingsSection(title = "Dubtitles & Subtitles", isTablet = isTablet) {
             SettingsGroup(isTablet = isTablet) {
+                SettingsNavigationRow(
+                    title = "Dubtitle status & requirements",
+                    description = when {
+                        model.downloading -> "Downloading English speech model (${(model.progress * 100).toInt()}%)… Profanity Filter is NOT required."
+                        model.downloaded -> "Ready: English speech model is installed. Works completely on its own — Profanity Filter and Audio Sync can both be OFF."
+                        !model.supported -> "Speech model not available on this platform."
+                        else -> "Only needs the English speech model (Profanity Filter is NOT required). Tap to download it now."
+                    },
+                    enabled = enabled && model.supported && !model.downloading && !model.downloaded,
+                    isTablet = isTablet,
+                    trailingContent = {
+                        ValueBox(
+                            text = when {
+                                model.downloading -> "${(model.progress * 100).toInt()}%"
+                                model.downloaded -> "Ready"
+                                else -> "Download"
+                            },
+                        )
+                    },
+                    onClick = {
+                        if (!model.downloaded) SubtitleSyncStatus.modelActions?.download()
+                    },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
                 SettingsSwitchRow(
                     title = "Find dubtitles",
-                    description = "With English audio, compares English addon subtitles against spoken dialogue and badges each with its match %.",
+                    description = "Compares built-in MKV and addon English subtitles against spoken dialogue (plus enables AI Auto-generated dubtitle). Independent of Profanity Filter.",
                     checked = settings.dubtitles,
                     enabled = enabled,
                     isTablet = isTablet,

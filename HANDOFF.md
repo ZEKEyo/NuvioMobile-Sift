@@ -1,6 +1,6 @@
 # Nuvio Sift for iPhone: handoff (read this first)
 
-Context for any developer or AI agent picking up the iPhone side of Sift. Last updated 2026-12-11.
+Context for any developer or AI agent picking up the iPhone side of Sift. Last updated 2026-12-15.
 
 This repo is `ZEKEyo/NuvioMobile-Sift`, a fork of NuvioMedia/NuvioMobile. **Work on branch `cmp-rewrite`, the default; `main` is legacy.**
 
@@ -37,7 +37,13 @@ All three are on Android TV (with Scene skipping planned). **The iPhone app has 
 - **`update-store-source.yml`** is gated to the upstream repo (`if: github.repository == 'NuvioMedia/NuvioMobile'`), so it doesn't run here.
 - **Xcode 26.6 lacked the iOS 27 APIs this code uses.** That is why the workflow uses the `xcode-27` runner.
 
-## Current state (2026-12-11)
+## Current state (2026-12-15)
+- **Shipped in `ios-sift-16` (100% parity with `sift-22`):**
+  - **Whole-line AI Auto-Dubtitle look-ahead (zero word-by-word pop-in):** 50 s look-ahead in `SiftAudioListener` (18 s first chunk, 30 s rolling chunks), full look-ahead feed to `AutoDubtitle.update(..., coveredUntilUs)` instead of `+3 s`, cached cue builder, completeness gate, and anti-mutation display lock.
+  - **DubTitlerr-inspired AI Dubtitle accuracy & formatting:** dialogue-tuned Silero VAD (`SpeechSegmenter` 0.38 threshold, 192 ms pre-roll/tail, 448 ms hangover, 128 ms min speech), reference-to-dub offset estimation, 1-word & 2-word phonetic episode glossary, high-overlap reference snapping, internal commas, multi-speaker `- ` dashes, sound effects (`[sighs]`, `♪`) & ASS on-screen sign preservation, and hallucination/overlap-word filtering.
+  - **100% decoupled Dubtitles from Profanity Filter + clear Settings UI:** `PlayerEngine.ios.kt` now feeds reference subtitles to `AutoDubtitle` even with Profanity Filter OFF (or `Disable profanity filter for anime` ON), and `SiftPlaybackSettings.kt` adds a **Dubtitle status & requirements** row making clear only the English speech model is needed.
+  - **Cleanup & optimization pass:** O(1) heard-word pruning when profanity muting is off (`pruneHeardBefore`), skip burst/edge-snap work when profanity filter is off, leaner `DubtitleScorer` map (skipping stop words), retry-safe `SiftDubtitleCacheUploader`, and expanded `SiftDiagnostics`.
+  - **Single-repo GitHub release mirroring ready:** `.github/workflows/sift-ios-build.yml` mirrors `ios-sift-N` + rolling `ios-latest` SideStore source to `ZEKEyo/NuvioTV-Sift` once `HUB_RELEASE_TOKEN` secret is added (never hijacking Android TV's `/releases/latest` for Obtainium).
 - **`ios-sift-15` is the latest live release** (published 2026-12-11 10:48 UTC; run #15 `48763683458`, commit `8d1686db`).
   - SideStore source: https://github.com/ZEKEyo/NuvioMobile-Sift/releases/latest/download/sidestore.json
   - Direct latest IPA URL: https://github.com/ZEKEyo/NuvioMobile-Sift/releases/latest/download/nuvio-sift.ipa

@@ -1,0 +1,125 @@
+package com.nuvio.app.features.sift
+
+import com.nuvio.app.features.sift.dubtitle.AutoDubtitle
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class AutoDubtitleTest {
+
+    @BeforeTest
+    fun setUp() {
+        AutoDubtitle.active = false
+        AutoDubtitle.clearReference()
+        AutoDubtitle.clearTranscript()
+    }
+
+    @AfterTest
+    fun tearDown() {
+        AutoDubtitle.active = false
+        AutoDubtitle.clearReference()
+        AutoDubtitle.clearTranscript()
+    }
+
+    @Test
+    fun wholeLineLookAheadNeverPopsWordByWord() {
+        AutoDubtitle.active = true
+        val partialWords = listOf(
+            HeardWord(10_000_000L, 10_250_000L, "we"),
+            HeardWord(10_300_000L, 10_600_000L, "have"),
+        )
+        // Coverage is still right on top of the sentence -> must NOT pop partial words early.
+        AutoDubtitle.update(partialWords, playheadUs = 10_050_000L, coveredUntilUs = 10_700_000L)
+        assertNull(AutoDubtitle.line.value)
+
+        // Once look-ahead finishes the sentence (covered > endUs + 900 ms), whole line renders cleanly.
+        val fullWords = partialWords + listOf(
+            HeardWord(10_650_000L, 10_850_000L, "to"),
+            HeardWord(10_900_000L, 11_300_000L, "hurry"),
+        )
+        AutoDubtitle.update(fullWords, playheadUs = 10_200_000L, coveredUntilUs = 15_000_000L)
+        val displayed = AutoDubtitle.line.value
+        assertEquals("We have to hurry.", displayed)
+
+        // Even if another late word arrives nearby, the displayed line stays rock-solid (no mid-display mutation).
+        val withLateWord = fullWords + HeardWord(11_400_000L, 11_650_000L, "now")
+        AutoDubtitle.update(withLateWord, playheadUs = 10_500_000L, coveredUntilUs = 16_000_000L)
+        assertEquals("We have to hurry.", AutoDubtitle.line.value)
+    }
+
+    @Test
+    fun restoresTwoWordPhoneticNamesAndMultiWordGlossary() {
+        AutoDubtitle.setReferenceCues(
+            listOf(
+                CleanCue(10_000_000L, 14_000_000L, "Watch out for Hisoka in the Leaf Village!"),
+            ),
+        )
+        val formatted = AutoDubtitle.formatCue(
+            words = listOf(
+                HeardWord(10_200_000L, 10_400_000L, "hey"),
+                HeardWord(10_500_000L, 10_700_000L, "he"),
+                HeardWord(10_720_000L, 10_950_000L, "soca"),
+                HeardWord(11_000_000L, 11_200_000L, "left"),
+                HeardWord(11_250_000L, 11_450_000L, "leaf"),
+                HeardWord(11_500_000L, 11_800_000L, "village"),
+            ),
+            startUs = 10_200_000L,
+            endUs = 11_800_000L,
+        )
+        assertTrue(formatted.contains("Hisoka"), "Expected 'Hisoka' in: $formatted")
+        assertTrue(formatted.contains("Leaf Village"), "Expected 'Leaf Village' in: $formatted")
+        assertTrue(formatted.startsWith("Hey,"), "Expected comma after 'Hey' in: $formatted")
+        assertTrue(formatted.endsWith("!"), "Expected '!' punctuation in: $formatted")
+    }
+
+    @Test
+    fun snapsHighOverlapLinesAndSurfacesSoundEffectsAndSigns() {
+        AutoDubtitle.active = true
+        AutoDubtitle.setReferenceCues(
+            listOf(
+                CleanCue(2_000_000L, 4_000_000L, "{\\an8}HIDDEN LEAF VILLAGE"),
+                CleanCue(6_000_000L, 7_500_000L, "[sighs]"),
+                CleanCue(10_000_000L, 13_000_000L, "I'll never give up on becoming Hokage!"),
+            ),
+        )
+        // High-overlap spoken cue missing short words ("on") snaps cleanly to reference formatting.
+        val snapped = AutoDubtitle.formatCue(
+            words = listOf(
+                HeardWord(10_100_000L, 10_300_000L, "ill"),
+                HeardWord(10_350_000L, 10_600_000L, "never"),
+                HeardWord(10_650_000L, 10_900_000L, "give"),
+                HeardWord(10_950_000L, 11_100_000L, "up"),
+                HeardWord(11_200_000L, 11_600_000L, "becoming"),
+                HeardWord(11_700_000L, 12_200_000L, "hokage"),
+            ),
+            startUs = 10_100_000L,
+            endUs = 12_200_000L,
+        )
+        assertEquals("I'll never give up on becoming Hokage!", snapped)
+
+        // When no dialogue is active, sound effect and sign cues still surface cleanly.
+        AutoDubtitle.update(emptyList(), playheadUs = 6_500_000L, coveredUntilUs = 20_000_000L)
+        assertEquals("[sighs]", AutoDubtitle.line.value)
+
+        AutoDubtitle.update(emptyList(), playheadUs = 2_500_000L, coveredUntilUs = 20_000_000L)
+        assertEquals("[HIDDEN LEAF VILLAGE]", AutoDubtitle.line.value)
+    }
+
+    @Test
+    fun filtersHallucinationLoopsAndDeduplicatesOverlapWords() {
+        AutoDubtitle.active = true
+        val noisyWords = listOf(
+            HeardWord(5_000_000L, 5_200_000L, "the"),
+            HeardWord(5_050_000L, 5_220_000L, "the"), // overlap duplicate
+            HeardWord(5_250_000L, 5_400_000L, "the"), // stutter loop
+            HeardWord(5_450_000L, 5_600_000L, "the"), // stutter loop
+            HeardWord(5_650_000L, 5_900_000L, "door"),
+            HeardWord(5_950_000L, 6_200_000L, "opened"),
+        )
+        AutoDubtitle.update(noisyWords, playheadUs = 5_100_000L, coveredUntilUs = 12_000_000L)
+        assertEquals("The door opened.", AutoDubtitle.line.value)
+    }
+}

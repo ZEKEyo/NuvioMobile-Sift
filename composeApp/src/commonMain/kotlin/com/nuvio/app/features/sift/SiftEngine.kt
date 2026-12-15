@@ -224,17 +224,19 @@ class SiftEngine {
                 insertHeardLocked(w)
                 last = max(last, w.endUs)
                 lastHeardEndUs = max(lastHeardEndUs, w.endUs)
-                if (matcher.isSwearWord(w.text)) {
+                if (listening && matcher.isSwearWord(w.text)) {
                     val range = (w.startUs - leadPad(w)) until (w.endUs + tailPad(w))
                     schedule.set("heard:${w.startUs / 50_000L}", listOf(range))
                     heardSwears++
                     log("heard swear ${clock(w.startUs)}-${clock(w.endUs)} \"${matcher.censor(w.text)}\"")
                 }
             }
-            for (i in flagged.indices) {
-                val c = flagged[i]
-                if (!resolved[i] && c.startUs <= last && c.endUs > lastPlayheadUs) {
-                    resolveLocked(i, force = false)
+            if (listening) {
+                for (i in flagged.indices) {
+                    val c = flagged[i]
+                    if (!resolved[i] && c.startUs <= last && c.endUs > lastPlayheadUs) {
+                        resolveLocked(i, force = false)
+                    }
                 }
             }
         }
@@ -333,8 +335,39 @@ class SiftEngine {
         }
     }
 
+    /** Drops heard words & bursts older than [cutUs] (safe to call even when profanity muting is off). */
+    fun pruneHeardBefore(cutUs: Long) {
+        if (cutUs <= 0L) return
+        synchronized(lock) {
+            if (heard.isNotEmpty() && heard.first().startUs < cutUs) {
+                val keepFrom = heard.indexOfFirst { it.startUs >= cutUs }
+                if (keepFrom < 0) {
+                    heard.clear()
+                    heardByStart.clear()
+                } else if (keepFrom > 0) {
+                    for (k in 0 until keepFrom) heardByStart.remove(heard[k].startUs)
+                    heard.subList(0, keepFrom).clear()
+                }
+            }
+            if (bursts.isNotEmpty() && bursts.first().first < cutUs) {
+                val keepFrom = bursts.indexOfFirst { it.first >= cutUs }
+                if (keepFrom < 0) bursts.clear() else if (keepFrom > 0) bursts.subList(0, keepFrom).clear()
+            }
+        }
+    }
+
     fun heardBetween(fromUs: Long, toUs: Long): List<HeardWord> = synchronized(lock) {
-        heard.filter { it.startUs in fromUs..toUs }
+        if (heard.isEmpty()) return@synchronized emptyList()
+        val rawIdx = heard.binarySearch { it.startUs.compareTo(fromUs) }
+        val startIdx = if (rawIdx >= 0) rawIdx else -rawIdx - 1
+        if (startIdx >= heard.size) return@synchronized emptyList()
+        val out = ArrayList<HeardWord>()
+        for (i in startIdx until heard.size) {
+            val w = heard[i]
+            if (w.startUs > toUs) break
+            out.add(w)
+        }
+        out
     }
 
     fun allHeardSnapshot(): List<Pair<Long, String>> = synchronized(lock) {
@@ -367,14 +400,29 @@ class SiftEngine {
     }
 
     private fun insertHeardLocked(w: HeardWord) {
-        val existing = heardByStart.put(w.startUs, w)
+        val existing = heardByStart[w.startUs]
         if (existing != null) {
-            val idx = heard.indexOfFirst { it.startUs == w.startUs }
+            heardByStart[w.startUs] = w
+            val idx = heard.binarySearch { it.startUs.compareTo(w.startUs) }
             if (idx >= 0) heard[idx] = w
             return
         }
         val insertAt = heard.binarySearch { it.startUs.compareTo(w.startUs) }
         val pos = if (insertAt >= 0) insertAt else -insertAt - 1
+        // Deduplicate identical words re-heard across overlapping 2 s rolling windows (shifted by a few frames).
+        if (pos > 0) {
+            val prev = heard[pos - 1]
+            if (abs(w.startUs - prev.startUs) <= OVERLAP_DEDUP_US && prev.text.equals(w.text, ignoreCase = true)) {
+                return
+            }
+        }
+        if (pos < heard.size) {
+            val next = heard[pos]
+            if (abs(next.startUs - w.startUs) <= OVERLAP_DEDUP_US && next.text.equals(w.text, ignoreCase = true)) {
+                return
+            }
+        }
+        heardByStart[w.startUs] = w
         heard.add(pos, w)
     }
 
@@ -493,6 +541,7 @@ class SiftEngine {
         const val NOISY_WHOLE_LINE_US = 2_600_000L
         const val NOISY_HALF_US = 650_000L
         const val MARKER_HALF_US = 300_000L
+        const val OVERLAP_DEDUP_US = 180_000L
 
         internal fun clock(us: Long): String {
             val s = max(0L, us / 1_000_000L)

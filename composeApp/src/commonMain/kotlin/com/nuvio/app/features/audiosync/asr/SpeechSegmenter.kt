@@ -13,8 +13,23 @@ import kotlinx.atomicfu.locks.synchronized
  * is rather than dropped: its words are as good as any other.
  */
 internal class SpeechSegmenter(
+    private val speechThreshold: Float = SPEECH_THRESHOLD,
+    private val prerollFrames: Int = PREROLL_FRAMES,
+    private val tailFrames: Int = TAIL_FRAMES,
+    private val hangoverFrames: Int = HANGOVER_FRAMES,
+    private val minSpeechFrames: Int = MIN_SPEECH_FRAMES,
+    private val maxSegmentFrames: Int = MAX_SEGMENT_FRAMES,
     private val onSegment: (startFrame: Int, samples: FloatArray) -> Unit,
 ) : SpeechAnalyzer.ChunkListener {
+    constructor(onSegment: (startFrame: Int, samples: FloatArray) -> Unit) : this(
+        speechThreshold = SPEECH_THRESHOLD,
+        prerollFrames = PREROLL_FRAMES,
+        tailFrames = TAIL_FRAMES,
+        hangoverFrames = HANGOVER_FRAMES,
+        minSpeechFrames = MIN_SPEECH_FRAMES,
+        maxSegmentFrames = MAX_SEGMENT_FRAMES,
+        onSegment = onSegment,
+    )
     private val chunk = SileroVad.CHUNK_SAMPLES
     private val preroll = ArrayDeque<FloatArray>()
     private var buffer = FloatArray(0)
@@ -32,7 +47,7 @@ internal class SpeechSegmenter(
     private fun onChunkLocked(frame: Int, chunk: FloatArray, probability: Float) {
         if (frame != expectedFrame) flushPending()
         expectedFrame = frame + 1
-        val speech = probability >= SPEECH_THRESHOLD
+        val speech = probability >= speechThreshold
         if (!inSpeech) {
             if (speech) {
                 inSpeech = true
@@ -44,13 +59,13 @@ internal class SpeechSegmenter(
                 append(chunk)
             } else {
                 preroll.addLast(chunk.copyOf())
-                if (preroll.size > PREROLL_FRAMES) preroll.removeFirst()
+                if (preroll.size > prerollFrames) preroll.removeFirst()
             }
             return
         }
         append(chunk)
         if (speech) lastSpeechFrame = frame
-        if (frame - lastSpeechFrame > HANGOVER_FRAMES || bufferFrames >= MAX_SEGMENT_FRAMES) finish()
+        if (frame - lastSpeechFrame > hangoverFrames || bufferFrames >= maxSegmentFrames) finish()
     }
 
     override fun onReset() = synchronized(lock) { flushPending() }
@@ -64,9 +79,9 @@ internal class SpeechSegmenter(
     }
 
     private fun finish() {
-        val keepFrames = (lastSpeechFrame - startFrame + 1 + TAIL_FRAMES).coerceAtMost(bufferFrames)
-        val speechFrames = lastSpeechFrame - startFrame + 1 - PREROLL_FRAMES
-        if (speechFrames >= MIN_SPEECH_FRAMES) {
+        val keepFrames = (lastSpeechFrame - startFrame + 1 + tailFrames).coerceAtMost(bufferFrames)
+        val speechFrames = lastSpeechFrame - startFrame + 1 - prerollFrames
+        if (speechFrames >= minSpeechFrames) {
             onSegment(startFrame, buffer.copyOf(keepFrames * chunk))
         }
         inSpeech = false

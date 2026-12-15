@@ -53,7 +53,10 @@ object SiftDiagnostics {
             appendLine(
                 "session: isAnime=${dub.isAnimeContent}, type=${dub.contentType ?: "-"}, " +
                     "title=${dub.showTitle ?: "-"}, S${dub.season ?: "-"}E${dub.episode ?: "-"}, " +
-                    "scores=${dub.scores.value.size}, speechModelReady=${isSiftSpeechModelReady()}",
+                    "scores=${dub.scores.value.size}, speechModelReady=${isSiftSpeechModelReady()}, " +
+                    "autoDubActive=${com.nuvio.app.features.sift.dubtitle.AutoDubtitle.active}, " +
+                    "autoDubRef=${com.nuvio.app.features.sift.dubtitle.AutoDubtitle.hasReference()}, " +
+                    "autoDubCues=${com.nuvio.app.features.sift.dubtitle.AutoDubtitle.recordedCueCount()}",
             )
             appendLine("events (${lines.size}):")
             if (lines.isEmpty()) {

@@ -145,3 +145,71 @@ jobs:
           # keep only the 5 newest builds
           gh release list --limit 100 --json tagName --jq '.[].tagName' | grep '^ios-sift-' | tail -n +6 | \
             xargs -r -I{} gh release delete {} --cleanup-tag -y
+
+      - name: Mirror iPhone release to NuvioTV-Sift hub
+        env:
+          GH_TOKEN: ${{ secrets.HUB_RELEASE_TOKEN }}
+          HUB_REPO: ZEKEyo/NuvioTV-Sift
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "HUB_RELEASE_TOKEN secret is not set; skipping hub release mirror."
+            exit 0
+          fi
+          tag="ios-sift-${{ github.run_number }}"
+          version="$(sed -n 's/^MARKETING_VERSION=//p' iosApp/Configuration/Version.xcconfig)"
+          bundle="$(sed -n 's/^PRODUCT_BUNDLE_IDENTIFIER=//p' iosApp/Configuration/Config.xcconfig | sed 's/$(TEAM_ID)//')"
+          size=$(stat -f%z nuvio-sift.ipa)
+          date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          hub_ipa_url="https://github.com/${HUB_REPO}/releases/download/${tag}/nuvio-sift.ipa"
+          hub_source_url="https://github.com/${HUB_REPO}/releases/download/ios-latest/sidestore.json"
+          cat > sidestore-hub.json <<JSON
+          {
+            "name": "Nuvio Sift",
+            "identifier": "community.sift.nuvio.source",
+            "sourceURL": "${hub_source_url}",
+            "iconURL": "https://raw.githubusercontent.com/${HUB_REPO}/dev/assets/brand/nuvio-sift.png",
+            "website": "https://sift-nuvio.vercel.app",
+            "apps": [{
+              "name": "Nuvio Sift",
+              "bundleIdentifier": "${bundle}",
+              "developerName": "Sift (unofficial Nuvio fork)",
+              "subtitle": "Nuvio with a family filter and dubtitles",
+              "localizedDescription": "Unofficial fork of Nuvio for iPhone and iPad with Sift's family filter and dubtitles. Not made or supported by the Nuvio team.",
+              "iconURL": "https://raw.githubusercontent.com/${HUB_REPO}/dev/assets/brand/nuvio-sift.png",
+              "versions": [{
+                "version": "${version}",
+                "buildVersion": "${{ github.run_number }}",
+                "date": "${date}",
+                "downloadURL": "${hub_ipa_url}",
+                "size": ${size},
+                "minOSVersion": "16.1"
+              }]
+            }]
+          }
+          JSON
+          python3 -m json.tool sidestore-hub.json > /dev/null
+          cp sidestore-hub.json sidestore.json
+          # Mirror versioned iPhone release without hijacking Android TV's /releases/latest (Obtainium).
+          gh release create "$tag" nuvio-sift.ipa sidestore.json \
+            --repo "$HUB_REPO" \
+            --target dev \
+            --latest=false \
+            --title "Nuvio Sift for iPhone, build ${{ github.run_number }}" \
+            --notes "$(git log -1 --pretty=%B)"
+          # Maintain rolling 'ios-latest' tag on the hub repo for a permanent single-repo SideStore URL.
+          if gh release view ios-latest --repo "$HUB_REPO" > /dev/null 2>&1; then
+            gh release upload ios-latest nuvio-sift.ipa sidestore.json --repo "$HUB_REPO" --clobber
+            gh release edit ios-latest --repo "$HUB_REPO" --latest=false \
+              --title "Nuvio Sift for iPhone (Latest · build ${{ github.run_number }})" \
+              --notes "Latest iPhone build (${tag}). SideStore source: ${hub_source_url}"
+          else
+            gh release create ios-latest nuvio-sift.ipa sidestore.json \
+              --repo "$HUB_REPO" \
+              --target dev \
+              --latest=false \
+              --title "Nuvio Sift for iPhone (Latest · build ${{ github.run_number }})" \
+              --notes "Latest iPhone build (${tag}). SideStore source: ${hub_source_url}"
+          fi
+          # Keep only the 5 newest mirrored ios-sift-* releases on the hub (never touching sift-* or ios-latest).
+          gh release list --repo "$HUB_REPO" --limit 100 --json tagName --jq '.[].tagName' | grep '^ios-sift-' | tail -n +6 | \
+            xargs -r -I{} gh release delete {} --repo "$HUB_REPO" --cleanup-tag -y

@@ -95,6 +95,7 @@ object DubtitleScorer {
 
         val byText = HashMap<String, MutableList<Long>>()
         for (w in subtitle) {
+            if (w.text.length < 2 || w.text in STOP) continue
             byText.getOrPut(w.text) { ArrayList() }.add(w.ms)
         }
 

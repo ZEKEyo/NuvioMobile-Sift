@@ -25,19 +25,19 @@ object EmbeddedMkvSubtitleStore {
         var title: String?,
     ) {
         val cuesByStart = LinkedHashMap<Long, CleanCue>()
+        val rawCuesByStart = LinkedHashMap<Long, CleanCue>()
+        var lastSeededCount: Int = 0
     }
 
     private val lock = SynchronizedObject()
     private var activeSourceUrl: String? = null
     private val tracksById = LinkedHashMap<Int, MutableTrack>()
-    private var seededAutoDubtitle = false
 
     fun clearForSource(sourceUrl: String?) {
         synchronized(lock) {
             if (sourceUrl != null && sourceUrl == activeSourceUrl) return
             activeSourceUrl = sourceUrl
             tracksById.clear()
-            seededAutoDubtitle = false
         }
     }
 
@@ -59,7 +59,6 @@ object EmbeddedMkvSubtitleStore {
             if (activeSourceUrl != sourceUrl) {
                 activeSourceUrl = sourceUrl
                 tracksById.clear()
-                seededAutoDubtitle = false
             }
             val track = tracksById.getOrPut(subtitleId) {
                 MutableTrack(subtitleId, language, title)
@@ -70,10 +69,12 @@ object EmbeddedMkvSubtitleStore {
                 // Bucket by 250ms to avoid duplicating identical packets across overlapping spot reads.
                 val bucketKey = startUs / 250_000L
                 track.cuesByStart[bucketKey] = CleanCue(startUs, safeEndUs, cleaned)
+                track.rawCuesByStart[bucketKey] = CleanCue(startUs, safeEndUs, text.trim())
             }
-            if (!seededAutoDubtitle && !AutoDubtitle.hasReference() && track.cuesByStart.size >= 8) {
-                seededAutoDubtitle = true
-                cuesToSeed = track.cuesByStart.values.sortedBy { it.startUs }
+            val count = track.cuesByStart.size
+            if (count >= 8 && (track.lastSeededCount == 0 || count - track.lastSeededCount >= 20)) {
+                track.lastSeededCount = count
+                cuesToSeed = track.rawCuesByStart.values.sortedBy { it.startUs }
             }
         }
 

@@ -17,6 +17,7 @@ internal object SiftWordTiming {
         samples: FloatArray,
         words: List<Pair<Double, String>>,
         matcher: ProfanityMatcher,
+        snapSwears: Boolean = true,
         sampleRate: Int = SileroVad.SAMPLE_RATE,
     ): List<HeardWord> {
         if (words.isEmpty() || samples.isEmpty() || sampleRate <= 0) return emptyList()
@@ -27,7 +28,7 @@ internal object SiftWordTiming {
             val beforeNext = nextStart?.let { it - NEXT_WORD_GUARD_US } ?: segEndUs
             val typical = start + TYPICAL_WORD_BASE_US + text.count(Char::isLetter) * TYPICAL_WORD_PER_LETTER_US
             val end = minOf(beforeNext, typical, start + MAX_WORD_US, segEndUs).coerceAtLeast(start + 80_000L)
-            if (matcher.isSwearWord(text)) {
+            if (snapSwears && matcher.isSwearWord(text)) {
                 val prevEnd = words.getOrNull(index - 1)?.let {
                     segmentStartUs + (it.first * 1_000_000.0).toLong() + 80_000L
                 }

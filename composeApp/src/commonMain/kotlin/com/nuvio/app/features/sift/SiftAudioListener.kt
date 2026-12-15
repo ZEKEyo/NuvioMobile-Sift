@@ -89,6 +89,17 @@ internal class SiftAudioListener(
         seekGeneration.incrementAndGet()
     }
 
+    /** Called when Auto-generated dubtitle (AI) is turned on mid-playback so look-ahead starts right away. */
+    fun onAutoDubtitleActivated(positionUs: Long) {
+        playheadUs = positionUs
+        if (coveredFromUs == Long.MAX_VALUE || positionUs < coveredFromUs || positionUs > coveredUntilUs) {
+            coveredFromUs = Long.MAX_VALUE
+            coveredUntilUs = -1L
+            firstContinuousRead = true
+            seekGeneration.incrementAndGet()
+        }
+    }
+
     /** Called when mpv selects or changes the active audio track (e.g. Japanese -> English on Dual Audio). */
     fun onAudioTrackChanged(positionUs: Long) {
         playheadUs = positionUs
@@ -174,7 +185,16 @@ internal class SiftAudioListener(
                         return
                     }
                     val activeRecognizer = recognizer
-                    val seg = SpeechSegmenter { startFrame, samples ->
+                    // Dialogue-friendly VAD thresholds: catches softer anime dub lines & short
+                    // exclamations ("Hey!", "No!", "Wait!") over background music without clipping
+                    // opening syllables or splitting mid-sentence pauses.
+                    val seg = SpeechSegmenter(
+                        speechThreshold = 0.38f,
+                        prerollFrames = 6,
+                        tailFrames = 6,
+                        hangoverFrames = 14,
+                        minSpeechFrames = 4,
+                    ) { startFrame, samples ->
                         processSegment(
                             startFrame = startFrame,
                             samples = samples,
@@ -194,7 +214,13 @@ internal class SiftAudioListener(
 
                 // Priority 1: Fast scattered dubtitle spot sampling once per audio track so anime
                 // opening songs never stall dubtitle matching for 90+ seconds.
-                if (needDubtitle && dubtitleSpotsSampled.compareAndSet(expect = false, update = true)) {
+                // Skip blocking on scattered spots if the user already turned on AI Auto-Dubtitle
+                // and needs immediate look-ahead around the playhead.
+                if (
+                    needDubtitle &&
+                    !needAutoDub &&
+                    dubtitleSpotsSampled.compareAndSet(expect = false, update = true)
+                ) {
                     val spots = planDubtitleSpots(durationMs())
                     SiftDiagnostics.record(
                         "Listener",
@@ -265,15 +291,27 @@ internal class SiftAudioListener(
                         consecutiveFailures = 0
                     }
                 } else {
-                    val aheadLimit = if (isPlaying()) CONTINUOUS_AHEAD_US else PAUSED_AHEAD_US
+                    val autoDubNow = isAutoDubtitleActive()
+                    val aheadLimit = when {
+                        autoDubNow && isPlaying() -> AUTO_DUB_AHEAD_US
+                        autoDubNow -> AUTO_DUB_PAUSED_AHEAD_US
+                        isPlaying() -> CONTINUOUS_AHEAD_US
+                        else -> PAUSED_AHEAD_US
+                    }
                     if (coveredUntilUs >= nowUs + aheadLimit) {
                         siftSleepMs(200L)
                         continue
                     }
                     // Overlap by 2 s so VAD warm-up and window boundaries never slice through a word.
-                    // Start with a snappy 12 s first chunk so large 90 GB streams begin transcribing quickly.
+                    // When AI Auto-Dubtitle is active, read deeper chunks (18 s first, 30 s rolling)
+                    // up to 50 s ahead so whole sentences are always ready before playback reaches them.
                     val startUs = max(0L, max(nowUs - 1_500_000L, coveredUntilUs - WINDOW_OVERLAP_US))
-                    val spotMs = if (firstContinuousRead) INITIAL_CONTINUOUS_SPOT_MS else CONTINUOUS_SPOT_MS
+                    val spotMs = when {
+                        autoDubNow && firstContinuousRead -> INITIAL_AUTO_DUB_SPOT_MS
+                        autoDubNow -> AUTO_DUB_SPOT_MS
+                        firstContinuousRead -> INITIAL_CONTINUOUS_SPOT_MS
+                        else -> CONTINUOUS_SPOT_MS
+                    }
                     val maxDecodedUs = readSpots(
                         spotsMs = listOf(startUs / 1_000L),
                         spotMs = spotMs,
@@ -390,10 +428,19 @@ internal class SiftAudioListener(
             return
         }
         if (released.value) return
-        val heardWords = SiftWordTiming.toHeardWords(startUs, samples, words, engine.matcher())
+        val profanityListening = engine.isListening()
+        val heardWords = SiftWordTiming.toHeardWords(
+            segmentStartUs = startUs,
+            samples = samples,
+            words = words,
+            matcher = engine.matcher(),
+            snapSwears = forSiftEngine && profanityListening,
+        )
         if (forSiftEngine) {
-            val bursts = SpeechBursts.find(samples, SileroVad.SAMPLE_RATE, startUs)
-            engine.onBursts(bursts)
+            if (profanityListening) {
+                val bursts = SpeechBursts.find(samples, SileroVad.SAMPLE_RATE, startUs)
+                engine.onBursts(bursts)
+            }
             engine.onHeard(heardWords)
         }
         if (heardWords.isNotEmpty()) {
@@ -414,9 +461,13 @@ internal class SiftAudioListener(
         private const val MAX_GUIDED_SPOT_MS = 35_000L
         private const val INITIAL_CONTINUOUS_SPOT_MS = 12_000L
         private const val CONTINUOUS_SPOT_MS = 25_000L
+        private const val INITIAL_AUTO_DUB_SPOT_MS = 18_000L
+        private const val AUTO_DUB_SPOT_MS = 30_000L
         private const val WINDOW_OVERLAP_US = 2_000_000L
         private const val CONTINUOUS_AHEAD_US = 22_000_000L
         private const val PAUSED_AHEAD_US = 12_000_000L
+        private const val AUTO_DUB_AHEAD_US = 50_000_000L
+        private const val AUTO_DUB_PAUSED_AHEAD_US = 30_000_000L
         private const val DUBTITLE_SPOT_MS = 10_000L
         private const val MAX_WINDOW_BYTES = 10_000_000_000L
         private const val MAX_CONSECUTIVE_FAILURES = 4
