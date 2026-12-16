@@ -50,14 +50,30 @@ object SiftDiagnostics {
                     "mpvCache=${settings.mpvCacheEnabled}(${settings.mpvDemuxerMaxBytesMb}M/${settings.mpvDemuxerMaxBackBytesMb}M/${settings.mpvReadaheadSecs}s), " +
                     "parallel=${settings.parallelConnectionsEnabled}(${settings.parallelConnectionCount}x${settings.parallelChunkSizeKb}KB)",
             )
+            val model = com.nuvio.app.features.audiosync.SubtitleSyncStatus.speechModel.value
+            val cov = dub.coverage.value
+            val covText = cov?.let {
+                "${it.checked}/${it.totalEnglish} (all=${it.totalAll}, dups=${it.duplicates}, fail=${it.failed}, done=${it.done})"
+            } ?: "-"
+            val storage = runCatching { readSiftStorageSnapshot() }.getOrNull()
             appendLine(
                 "session: isAnime=${dub.isAnimeContent}, type=${dub.contentType ?: "-"}, " +
                     "title=${dub.showTitle ?: "-"}, S${dub.season ?: "-"}E${dub.episode ?: "-"}, " +
-                    "scores=${dub.scores.value.size}, speechModelReady=${isSiftSpeechModelReady()}, " +
+                    "scores=${dub.scores.value.size}, coverage=$covText, " +
+                    "speechModelReady=${isSiftSpeechModelReady()}, activeModel=${model.activeModelName}, " +
                     "autoDubActive=${com.nuvio.app.features.sift.dubtitle.AutoDubtitle.active}, " +
                     "autoDubRef=${com.nuvio.app.features.sift.dubtitle.AutoDubtitle.hasReference()}, " +
                     "autoDubCues=${com.nuvio.app.features.sift.dubtitle.AutoDubtitle.recordedCueCount()}",
             )
+            if (storage != null) {
+                appendLine(
+                    "storage: total=${formatSiftBytes(storage.totalBytes)}, " +
+                        "pro=${formatSiftBytes(storage.parakeetBytes)}, compact=${formatSiftBytes(storage.compactBytes)}, " +
+                        "tempSubs=${storage.tempSubtitleFiles}(${formatSiftBytes(storage.tempSubtitleBytes)}), " +
+                        "knowledge=${storage.knowledgeShows}shows/${storage.knowledgeTerms}terms, " +
+                        "memory=${storage.memoryEpisodes}eps, lastUsed=${storage.lastUsedEntries}",
+                )
+            }
             appendLine("events (${lines.size}):")
             if (lines.isEmpty()) {
                 appendLine("  (no playback events recorded yet)")

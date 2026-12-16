@@ -53,8 +53,12 @@ internal class SiftDubtitleCoordinator(
     private var contentKey: String? = initialContentKey
 
     private var candidates: List<Candidate> = emptyList()
+    private var totalAllSubtitlesCount: Int = 0
     private val parsedCandidates = HashMap<String, List<DubtitleScorer.Word>>()
+    private val bodyHashToUrl = HashMap<Int, String>()
+    private val duplicateOfUrl = HashMap<String, String>()
     private val failedUrls = HashSet<String>()
+    private var learnedFromMatchDone = false
 
     @Volatile
     var isEnglishAudio: Boolean = true
@@ -104,8 +108,11 @@ internal class SiftDubtitleCoordinator(
             heardList.clear()
             usefulCount = 0
             parsedCandidates.clear()
+            bodyHashToUrl.clear()
+            duplicateOfUrl.clear()
             failedUrls.clear()
             lastScoredUseful = 0
+            learnedFromMatchDone = false
         }
         done = false
         autoSwitched = false
@@ -181,18 +188,25 @@ internal class SiftDubtitleCoordinator(
         }
     }
 
+    /** Immediately cancels external subtitle downloading/scoring so 100% CPU goes to AI Auto-Dubtitle. */
+    fun pauseForAutoDubtitle() {
+        scoreJob?.cancel()
+        scoreJob = null
+        DubtitleStatus.hunting = false
+    }
+
     fun updateCandidates(allSubtitles: List<Candidate>) {
         if (released) return
         val english = allSubtitles
             .filter { isEnglishLanguage(it.language) && it.url.startsWith("http", ignoreCase = true) }
             .distinctBy { it.url }
             .sortedByDescending { DubtitleStatus.nameMatch(it.label) }
-            .take(MAX_CANDIDATES)
 
         var shouldTriggerAutoSwitchFromRecall: Pair<String, DubtitleScorer.Score>? = null
         var currentUseful = 0
         synchronized(lock) {
             candidates = english
+            totalAllSubtitlesCount = allSubtitles.size
             currentUseful = usefulCount
             if (done && !autoSwitched && !userManuallyPicked && SiftPreferencesRepository.dubtitleAutoSwitch.value) {
                 val recalled = DubtitleStatus.scores.value
@@ -236,7 +250,7 @@ internal class SiftDubtitleCoordinator(
 
     /** True when the audio listener should gather speech specifically for dubtitle scoring. */
     fun wantsAudio(): Boolean {
-        if (released || done) return false
+        if (released || done || AutoDubtitle.active) return false
         if (!isDubtitleAllowed()) return false
         if (!isEnglishAudio) return false
         val hasEnoughWords = synchronized(lock) { usefulCount >= DubtitleStatus.CONFIDENT_WORDS }
@@ -300,8 +314,9 @@ internal class SiftDubtitleCoordinator(
     }
 
     private suspend fun runScoringPass() {
-        val (snapshotCandidates, snapshotHeard, snapshotUseful) = synchronized(lock) {
-            Triple(candidates.toList(), heardList.toList(), usefulCount)
+        if (AutoDubtitle.active) return
+        val (snapshotCandidates, snapshotHeard, snapshotUseful, totalAll) = synchronized(lock) {
+            Quad(candidates.toList(), heardList.toList(), usefulCount, totalAllSubtitlesCount)
         }
         val embeddedTracks = if (!sourceUrl.isNullOrBlank()) {
             EmbeddedMkvSubtitleStore.tracksForSource(sourceUrl)
@@ -310,15 +325,37 @@ internal class SiftDubtitleCoordinator(
         }
         if (released || (snapshotCandidates.isEmpty() && embeddedTracks.isEmpty()) || snapshotUseful < FIRST_LOOK_WORDS) return
 
-        val total = snapshotCandidates.size + embeddedTracks.size
-        DubtitleStatus.publishProgress("Comparing $total English subtitles with audio…")
-        DubtitleStatus.publishMeter(
-            DubtitleStatus.Meter(0.55f, "Finding dubtitle… 55%", done = false),
-        )
-
+        val totalEnglish = snapshotCandidates.size + embeddedTracks.size
         val scores = LinkedHashMap<String, DubtitleScorer.Score>()
         val scoresLock = SynchronizedObject()
-        var finishedCount = 0
+        var checkedUnique = 0
+
+        fun publishProgressNow(doneNow: Boolean) {
+            val (dups, fails, scoredCount) = synchronized(lock) {
+                Triple(duplicateOfUrl.size, failedUrls.size, scores.size)
+            }
+            val checkedTotal = (scoredCount + fails).coerceAtMost(totalEnglish)
+            val nonEngOrDup = (totalAll - snapshotCandidates.size).coerceAtLeast(0) + dups
+            DubtitleStatus.publishCoverage(
+                DubtitleStatus.Coverage(
+                    checked = checkedTotal,
+                    totalEnglish = totalEnglish,
+                    duplicates = dups,
+                    failed = fails,
+                    totalAll = totalAll,
+                    done = doneNow,
+                ),
+            )
+            val bestNow = synchronized(scoresLock) { scores.values.maxOfOrNull { it.percent } ?: 0 }
+            val msg = if (doneNow) {
+                val base = "Checked all $checkedTotal/$totalEnglish English subtitles" +
+                    if (nonEngOrDup > 0) " ($nonEngOrDup non-English/dups)" else ""
+                if (bestNow >= DubtitleStatus.DUBTITLE_PERCENT) "$base · Best $bestNow%" else "$base · No dubtitle (best $bestNow%)"
+            } else {
+                "Checking dubtitles: $checkedTotal/$totalEnglish English subs… best $bestNow%"
+            }
+            DubtitleStatus.publishProgress(msg)
+        }
 
         // Score any embedded MKV/MP4 English text subtitle tracks right away (zero network cost).
         for (track in embeddedTracks) {
@@ -329,7 +366,7 @@ internal class SiftDubtitleCoordinator(
                 val key = DubtitleStatus.EMBEDDED_PREFIX + track.subtitleId
                 synchronized(scoresLock) {
                     scores[key] = sc
-                    finishedCount++
+                    checkedUnique++
                 }
             }
         }
@@ -338,91 +375,137 @@ internal class SiftDubtitleCoordinator(
             if (snap.isNotEmpty()) DubtitleStatus.publish(snap)
         }
 
-        // Download & parse missing candidates in parallel with tight per-request timeout,
-        // publishing live scores as each candidate finishes so badges appear right away.
+        // Check ALL English subtitles in waves: Wave 1 = top 12 best-named (instant match for common
+        // dubtitles); if no 80%+ match yet, automatically sweep all remaining English subtitles in
+        // waves of 16 (deduplicating identical subtitle bodies so mirrors cost 0 ms)!
+        val waves = ArrayList<List<Candidate>>()
+        if (snapshotCandidates.isNotEmpty()) {
+            waves.add(snapshotCandidates.take(WAVE_ONE_SIZE))
+            var offset = WAVE_ONE_SIZE
+            while (offset < snapshotCandidates.size) {
+                val end = (offset + WAVE_NEXT_SIZE).coerceAtMost(snapshotCandidates.size)
+                waves.add(snapshotCandidates.subList(offset, end))
+                offset = end
+            }
+        }
+
         val sem = Semaphore(MAX_CONCURRENT_DOWNLOADS)
-        coroutineScope {
-            snapshotCandidates.map { candidate ->
-                async(Dispatchers.Default) {
-                    if (released) return@async
-                    val existingWords = synchronized(lock) {
-                        when {
-                            candidate.url in parsedCandidates -> parsedCandidates[candidate.url]
-                            candidate.url in failedUrls -> emptyList()
-                            else -> null
-                        }
-                    }
-                    val subWords = existingWords ?: sem.withPermit {
-                        if (released) return@withPermit null
-                        val downloaded = try {
-                            withTimeoutOrNull(CANDIDATE_DOWNLOAD_TIMEOUT_MS) {
-                                AutomaticSubtitleSync.downloadSubtitleBody(
-                                    url = candidate.url,
-                                    headers = candidate.headers,
-                                    languageHint = candidate.language,
-                                )
+        for ((waveIdx, wave) in waves.withIndex()) {
+            if (released || AutoDubtitle.active) return
+            coroutineScope {
+                wave.map { candidate ->
+                    async(Dispatchers.Default) {
+                        if (released || AutoDubtitle.active) return@async
+                        val (existingWords, dupTarget) = synchronized(lock) {
+                            when {
+                                candidate.url in duplicateOfUrl -> null to duplicateOfUrl[candidate.url]
+                                candidate.url in parsedCandidates -> parsedCandidates[candidate.url] to null
+                                candidate.url in failedUrls -> emptyList<DubtitleScorer.Word>() to null
+                                else -> null to null
                             }
-                        } catch (cancel: CancellationException) {
-                            throw cancel
-                        } catch (_: Exception) {
-                            null
                         }
-                        val parsed = if (!downloaded.isNullOrBlank()) {
+                        if (dupTarget != null) {
+                            val dupScore = synchronized(scoresLock) { scores[dupTarget] }
+                            if (dupScore != null) {
+                                synchronized(scoresLock) { scores[candidate.url] = dupScore }
+                            }
+                            return@async
+                        }
+                        val subWords = existingWords ?: sem.withPermit {
+                            if (released || AutoDubtitle.active) return@withPermit null
+                            val downloaded = try {
+                                withTimeoutOrNull(CANDIDATE_DOWNLOAD_TIMEOUT_MS) {
+                                    AutomaticSubtitleSync.downloadSubtitleBody(
+                                        url = candidate.url,
+                                        headers = candidate.headers,
+                                        languageHint = candidate.language,
+                                    )
+                                }
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (_: Exception) {
+                                null
+                            }
+                            if (downloaded.isNullOrBlank()) {
+                                synchronized(lock) { failedUrls.add(candidate.url) }
+                                return@withPermit emptyList()
+                            }
+                            val bodyHash = downloaded.trim().hashCode()
+                            val canonicalUrl = synchronized(lock) {
+                                val existing = bodyHashToUrl[bodyHash]
+                                if (existing != null && existing != candidate.url) {
+                                    duplicateOfUrl[candidate.url] = existing
+                                    existing
+                                } else {
+                                    bodyHashToUrl[bodyHash] = candidate.url
+                                    null
+                                }
+                            }
+                            if (canonicalUrl != null) {
+                                val dupScore = synchronized(scoresLock) { scores[canonicalUrl] }
+                                if (dupScore != null) {
+                                    synchronized(scoresLock) { scores[candidate.url] = dupScore }
+                                }
+                                return@withPermit emptyList()
+                            }
                             val cues = CleanCue.parse(downloaded)
                             if (cues.isNotEmpty()) {
-                                // AutoDubtitle automatically picks the richest dialogue reference
-                                // and merges signs/SFX from secondary tracks.
                                 AutoDubtitle.setReferenceCues(cues)
                             }
-                            DubtitleScorer.cuesToWords(cues)
-                        } else {
-                            emptyList()
-                        }
-                        synchronized(lock) {
-                            if (parsed.isNotEmpty()) {
-                                parsedCandidates[candidate.url] = parsed
-                            } else {
-                                failedUrls.add(candidate.url)
+                            val parsed = DubtitleScorer.cuesToWords(cues)
+                            synchronized(lock) {
+                                if (parsed.isNotEmpty()) {
+                                    parsedCandidates[candidate.url] = parsed
+                                } else {
+                                    failedUrls.add(candidate.url)
+                                }
                             }
+                            parsed
                         }
-                        parsed
-                    }
 
-                    if (!subWords.isNullOrEmpty() && !released) {
-                        val sc = DubtitleScorer.score(snapshotHeard, subWords, minUseful = FIRST_LOOK_WORDS)
-                        if (sc != null) {
-                            val liveSnapshot = synchronized(scoresLock) {
-                                scores[candidate.url] = sc
-                                finishedCount++
-                                HashMap(scores) to finishedCount
+                        if (!subWords.isNullOrEmpty() && !released) {
+                            val sc = DubtitleScorer.score(snapshotHeard, subWords, minUseful = FIRST_LOOK_WORDS)
+                            if (sc != null) {
+                                val liveSnapshot = synchronized(scoresLock) {
+                                    scores[candidate.url] = sc
+                                    checkedUnique++
+                                    HashMap(scores) to checkedUnique
+                                }
+                                DubtitleStatus.publish(liveSnapshot.first)
+                                publishProgressNow(doneNow = false)
+                                val frac = 0.50f + 0.45f * (liveSnapshot.second.toFloat() / totalEnglish.coerceAtLeast(1))
+                                val bestNow = liveSnapshot.first.values.maxOfOrNull { it.percent } ?: 0
+                                DubtitleStatus.publishMeter(
+                                    DubtitleStatus.Meter(
+                                        frac.coerceAtMost(0.95f),
+                                        if (bestNow >= DubtitleStatus.DUBTITLE_PERCENT) {
+                                            "Checking dubtitles… best $bestNow%"
+                                        } else {
+                                            "Finding dubtitle… ${(frac * 100).toInt()}%"
+                                        },
+                                        done = false,
+                                    ),
+                                )
                             }
-                            DubtitleStatus.publish(liveSnapshot.first)
-                            val frac = 0.55f + 0.40f * (liveSnapshot.second.toFloat() / total.coerceAtLeast(1))
-                            val bestNow = liveSnapshot.first.values.maxOfOrNull { it.percent } ?: 0
-                            DubtitleStatus.publishMeter(
-                                DubtitleStatus.Meter(
-                                    frac.coerceAtMost(0.95f),
-                                    if (bestNow >= DubtitleStatus.DUBTITLE_PERCENT) {
-                                        "Checking dubtitles… best $bestNow%"
-                                    } else {
-                                        "Finding dubtitle… ${(frac * 100).toInt()}%"
-                                    },
-                                    done = false,
-                                ),
-                            )
                         }
                     }
-                }
-            }.awaitAll()
+                }.awaitAll()
+            }
+            // If Wave 1 (or any wave) already found a conclusive 80-100% dubtitle, stop early!
+            val bestSoFar = synchronized(scoresLock) { scores.values.maxOfOrNull { it.percent } ?: 0 }
+            if (bestSoFar >= DubtitleStatus.AUTO_SWITCH_PERCENT && snapshotUseful >= DubtitleStatus.INSTANT_LOCK_WORDS) {
+                SiftDiagnostics.record("Dubtitle", "wave ${waveIdx + 1}/${waves.size} hit ${bestSoFar}% -> stopping remaining waves early")
+                break
+            }
         }
 
         if (released) return
         val finalScores = synchronized(scoresLock) { HashMap(scores) }
         if (finalScores.isEmpty()) {
             val failed = synchronized(lock) { failedUrls.size }
-            SiftDiagnostics.record("Dubtitle", "0 scores (useful=$snapshotUseful, candidates=$total, failed=$failed)")
-            if (failed >= total) {
-                DubtitleStatus.publishProgress("Could not download English addon subtitles to compare")
+            SiftDiagnostics.record("Dubtitle", "0 scores (useful=$snapshotUseful, candidates=$totalEnglish, failed=$failed)")
+            publishProgressNow(doneNow = failed >= totalEnglish)
+            if (failed >= totalEnglish) {
                 DubtitleStatus.publishMeter(DubtitleStatus.Meter(1f, "Dubtitle check unavailable", done = true))
             }
             return
@@ -430,8 +513,6 @@ internal class SiftDubtitleCoordinator(
 
         DubtitleStatus.publish(finalScores)
         val candidateByUrl = snapshotCandidates.associateBy { it.url }
-        // Tie-break deterministically when multiple addons serve the same 100% dubtitle:
-        // highest %, then Sift addon, then smallest offset, then name match bonus.
         val sorted = finalScores.entries.sortedWith(
             compareByDescending<Map.Entry<String, DubtitleScorer.Score>> { it.value.percent }
                 .thenByDescending { candidateByUrl[it.key]?.label?.contains("sift", ignoreCase = true) == true }
@@ -441,8 +522,6 @@ internal class SiftDubtitleCoordinator(
         val best = sorted.first()
         val second = sorted.getOrNull(1)
         val clearLead = second == null || (best.value.percent - second.value.percent) >= DubtitleStatus.CLEAR_LEAD
-        // A strong 80-100% match is conclusive even when two duplicate addons both score 100%,
-        // so we never stay stuck on "Checking dubtitles... best 100%" waiting for a lead margin.
         val strongMatchReady =
             (best.value.percent >= DubtitleStatus.INSTANT_LOCK_PERCENT && snapshotUseful >= DubtitleStatus.INSTANT_LOCK_WORDS) ||
                 (best.value.percent >= DubtitleStatus.AUTO_SWITCH_PERCENT && snapshotUseful >= DubtitleStatus.SWITCH_WORDS)
@@ -452,10 +531,29 @@ internal class SiftDubtitleCoordinator(
                 best.value.percent >= DubtitleStatus.DUBTITLE_PERCENT &&
                 clearLead)
 
+        val (dupsCount, failCount) = synchronized(lock) { duplicateOfUrl.size to failedUrls.size }
         SiftDiagnostics.record(
             "Dubtitle",
-            "scored ${finalScores.size}/$total subs ($snapshotUseful words): best=${best.value.percent}% offset=${best.value.offsetMs}ms confident=$confident",
+            "scored ${finalScores.size}/$totalEnglish English subs (of $totalAll total, dups=$dupsCount, failed=$failCount, words=$snapshotUseful): best=${best.value.percent}% offset=${best.value.offsetMs}ms confident=$confident",
         )
+
+        // Self-improve: whenever we hit a 90–100% dubtitle match, mine ASR corrections & benchmark!
+        if (best.value.percent >= 90 && !learnedFromMatchDone) {
+            val bestWords = synchronized(lock) { parsedCandidates[best.key] }
+                ?: embeddedTracks.firstOrNull { DubtitleStatus.EMBEDDED_PREFIX + it.subtitleId == best.key }
+                    ?.let { DubtitleScorer.cuesToWords(it.cues) }
+            if (!bestWords.isNullOrEmpty()) {
+                learnedFromMatchDone = true
+                val showKey = com.nuvio.app.features.sift.SiftLastUsed.currentShowKey ?: contentKey
+                SiftShowKnowledge.learnFromHighMatch(
+                    showKey = showKey,
+                    heardWords = snapshotHeard,
+                    dubWords = bestWords,
+                    offsetMs = best.value.offsetMs,
+                    matchPercent = best.value.percent,
+                )
+            }
+        }
 
         var didAutoSwitch = false
         if (
@@ -475,24 +573,26 @@ internal class SiftDubtitleCoordinator(
             done = true
             DubtitleStatus.hunting = false
             DubtitleMemory.remember(contentKey, finalScores)
+            publishProgressNow(doneNow = true)
             val text = when {
                 didAutoSwitch -> "Dubtitle matched: ${best.value.percent}%"
                 best.value.percent >= DubtitleStatus.DUBTITLE_PERCENT -> "Dubtitle found: ${best.value.percent}% match"
-                else -> "No dubtitle found (best ${best.value.percent}%)"
+                else -> "Checked all $totalEnglish subs · best ${best.value.percent}%"
             }
-            DubtitleStatus.publishProgress(text)
             DubtitleStatus.publishMeter(DubtitleStatus.Meter(1f, text, done = true))
         } else {
+            publishProgressNow(doneNow = false)
             val frac = (0.55f + 0.35f * (snapshotUseful.toFloat() / DubtitleStatus.CONFIDENT_WORDS)).coerceIn(0.55f, 0.92f)
             val text = if (best.value.percent >= DubtitleStatus.DUBTITLE_PERCENT) {
                 "Checking dubtitles… best ${best.value.percent}% ($snapshotUseful words)"
             } else {
                 "Finding dubtitle… ($snapshotUseful/${DubtitleStatus.CONFIDENT_WORDS} words)"
             }
-            DubtitleStatus.publishProgress(text)
             DubtitleStatus.publishMeter(DubtitleStatus.Meter(frac, text, done = false))
         }
     }
+
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
     private fun qualifiesForAutoSwitch(
         bestUrl: String,
@@ -521,8 +621,9 @@ internal class SiftDubtitleCoordinator(
     }
 
     companion object {
-        private const val MAX_CANDIDATES = 12
-        private const val MAX_CONCURRENT_DOWNLOADS = 5
+        private const val WAVE_ONE_SIZE = 12
+        private const val WAVE_NEXT_SIZE = 16
+        private const val MAX_CONCURRENT_DOWNLOADS = 6
         private const val CANDIDATE_DOWNLOAD_TIMEOUT_MS = 6_000L
         private const val MIN_SWITCH_MARGIN = 15
         private const val FIRST_LOOK_WORDS = 12

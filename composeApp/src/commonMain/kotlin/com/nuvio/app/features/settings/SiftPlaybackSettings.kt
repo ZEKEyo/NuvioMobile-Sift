@@ -5,7 +5,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
@@ -15,7 +17,14 @@ import com.nuvio.app.features.audiosync.SubtitleSyncStatus
 import com.nuvio.app.features.audiosync.ensureAudioSyncInitialized
 import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.sift.SiftDiagnostics
+import com.nuvio.app.features.sift.SiftLastUsed
 import com.nuvio.app.features.sift.SiftPreferencesRepository
+import com.nuvio.app.features.sift.clearAllSiftCacheKeepingModels
+import com.nuvio.app.features.sift.clearSiftTempSubtitles
+import com.nuvio.app.features.sift.dubtitle.DubtitleMemory
+import com.nuvio.app.features.sift.dubtitle.SiftShowKnowledge
+import com.nuvio.app.features.sift.formatSiftBytes
+import com.nuvio.app.features.sift.readSiftStorageSnapshot
 
 internal fun LazyListScope.nuvioSiftSettingsContent(isTablet: Boolean) {
     item(key = "nuvio_sift_settings") {
@@ -37,6 +46,10 @@ internal fun NuvioSiftSettingsPage(isTablet: Boolean) {
     val model by SubtitleSyncStatus.speechModel.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
     val enabled = !playerSettings.externalPlayerEnabled
+    var storageRefresh by remember { mutableIntStateOf(0) }
+    val storage = remember(storageRefresh, model.proDownloaded, model.compactDownloaded, model.downloading) {
+        readSiftStorageSnapshot()
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(if (isTablet) 18.dp else 12.dp)) {
         // 1. Quick Setup
@@ -56,29 +69,66 @@ internal fun NuvioSiftSettingsPage(isTablet: Boolean) {
                     },
                 )
                 SettingsGroupDivider(isTablet = isTablet)
+                val proDownloading = model.downloading && model.downloadingTier == "pro"
                 SettingsNavigationRow(
-                    title = if (model.sizeMb > 0) "English speech model (${model.sizeMb} MB)" else "English speech model",
+                    title = "Parakeet Pro speech model (${model.proSizeMb} MB · Recommended)",
                     description = when {
-                        model.downloading -> "Downloading speech model… ${(model.progress * 100).toInt()}%"
-                        model.downloaded -> "Downloaded and ready for word-exact profanity muting and dubtitles."
-                        model.error != null -> "Download failed (${model.error}). Tap to retry."
+                        proDownloading -> "Downloading Parakeet Pro… ${(model.progress * 100).toInt()}%"
+                        model.proDownloaded -> "Active unified model with native punctuation & high accuracy. Replaces the 74 MB Compact model completely."
+                        model.error != null && model.downloadingTier == null -> "Last download failed (${model.error}). Tap to retry."
                         !model.supported -> "Speech model not available on this platform."
-                        else -> "Required for word-exact profanity muting, subtitles-off listening, and dubtitle matching."
+                        else -> "Single unified model for AI dubtitles, dubtitle matching, and profanity muting. Native punctuation & capitalization."
                     },
                     enabled = enabled && model.supported && !model.downloading,
                     isTablet = isTablet,
                     trailingContent = {
                         ValueBox(
                             text = when {
-                                model.downloading -> "${(model.progress * 100).toInt()}%"
-                                model.downloaded -> "Delete"
+                                proDownloading -> "${(model.progress * 100).toInt()}%"
+                                model.proDownloaded -> "Active · Delete"
                                 else -> "Download"
                             },
                         )
                     },
                     onClick = {
-                        if (model.downloaded) SubtitleSyncStatus.modelActions?.delete()
-                        else SubtitleSyncStatus.modelActions?.download()
+                        if (model.proDownloaded) {
+                            SubtitleSyncStatus.modelActions?.deletePro()
+                            storageRefresh++
+                        } else {
+                            SubtitleSyncStatus.modelActions?.downloadPro()
+                        }
+                    },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                val compactDownloading = model.downloading && model.downloadingTier == "compact"
+                SettingsNavigationRow(
+                    title = "Zipformer Compact speech model (${model.compactSizeMb} MB · Lightweight)",
+                    description = when {
+                        compactDownloading -> "Downloading Compact model… ${(model.progress * 100).toInt()}%"
+                        model.compactDownloaded && model.proDownloaded -> "Installed, but unused while Parakeet Pro is active. Safe to delete to free 74 MB."
+                        model.compactDownloaded -> "Active lightweight fallback model. Upgrade to Parakeet Pro above for much better AI dubtitles."
+                        !model.supported -> "Speech model not available on this platform."
+                        else -> "Smaller fallback model. Not needed if Parakeet Pro is installed."
+                    },
+                    enabled = enabled && model.supported && !model.downloading,
+                    isTablet = isTablet,
+                    trailingContent = {
+                        ValueBox(
+                            text = when {
+                                compactDownloading -> "${(model.progress * 100).toInt()}%"
+                                model.compactDownloaded && !model.proDownloaded -> "Active · Delete"
+                                model.compactDownloaded -> "Delete"
+                                else -> "Download"
+                            },
+                        )
+                    },
+                    onClick = {
+                        if (model.compactDownloaded) {
+                            SubtitleSyncStatus.modelActions?.deleteCompact()
+                            storageRefresh++
+                        } else {
+                            SubtitleSyncStatus.modelActions?.downloadCompact()
+                        }
                     },
                 )
             }
@@ -162,10 +212,10 @@ internal fun NuvioSiftSettingsPage(isTablet: Boolean) {
                 SettingsNavigationRow(
                     title = "Dubtitle status & requirements",
                     description = when {
-                        model.downloading -> "Downloading English speech model (${(model.progress * 100).toInt()}%)… Profanity Filter is NOT required."
-                        model.downloaded -> "Ready: English speech model is installed. Works completely on its own — Profanity Filter and Audio Sync can both be OFF."
+                        model.downloading -> "Downloading speech model (${(model.progress * 100).toInt()}%)… Profanity Filter is NOT required."
+                        model.downloaded -> "Ready (${model.activeModelName}). Works completely on its own — Profanity Filter and Audio Sync can both be OFF."
                         !model.supported -> "Speech model not available on this platform."
-                        else -> "Only needs the English speech model (Profanity Filter is NOT required). Tap to download it now."
+                        else -> "Only needs a speech model (Parakeet Pro recommended; Profanity Filter is NOT required). Tap to download Parakeet Pro."
                     },
                     enabled = enabled && model.supported && !model.downloading && !model.downloaded,
                     isTablet = isTablet,
@@ -174,12 +224,12 @@ internal fun NuvioSiftSettingsPage(isTablet: Boolean) {
                             text = when {
                                 model.downloading -> "${(model.progress * 100).toInt()}%"
                                 model.downloaded -> "Ready"
-                                else -> "Download"
+                                else -> "Download Pro"
                             },
                         )
                     },
                     onClick = {
-                        if (!model.downloaded) SubtitleSyncStatus.modelActions?.download()
+                        if (!model.downloaded) SubtitleSyncStatus.modelActions?.downloadPro()
                     },
                 )
                 SettingsGroupDivider(isTablet = isTablet)
@@ -268,7 +318,109 @@ internal fun NuvioSiftSettingsPage(isTablet: Boolean) {
             }
         }
 
-        // 5. Diagnostics
+        // 5. Storage & Cache
+        SettingsSection(
+            title = "Storage & Cache (${formatSiftBytes(storage.totalBytes)})",
+            isTablet = isTablet,
+        ) {
+            SettingsGroup(isTablet = isTablet) {
+                SettingsNavigationRow(
+                    title = "Parakeet Pro speech model",
+                    description = if (storage.parakeetBytes > 0L) {
+                        "Using ${formatSiftBytes(storage.parakeetBytes)} · Active high-accuracy model."
+                    } else {
+                        "Not downloaded (${model.proSizeMb} MB when installed)."
+                    },
+                    enabled = !model.downloading && storage.parakeetBytes > 0L,
+                    isTablet = isTablet,
+                    trailingContent = {
+                        ValueBox(text = if (storage.parakeetBytes > 0L) "Delete" else "0 B")
+                    },
+                    onClick = {
+                        SubtitleSyncStatus.modelActions?.deletePro()
+                        storageRefresh++
+                        NuvioToastController.show("Parakeet Pro model deleted")
+                    },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsNavigationRow(
+                    title = "Zipformer Compact speech model",
+                    description = if (storage.compactBytes > 0L) {
+                        val extra = if (model.proDownloaded) " Unused while Parakeet Pro is installed." else ""
+                        "Using ${formatSiftBytes(storage.compactBytes)}.$extra"
+                    } else {
+                        "Not downloaded (${model.compactSizeMb} MB lightweight fallback)."
+                    },
+                    enabled = !model.downloading && storage.compactBytes > 0L,
+                    isTablet = isTablet,
+                    trailingContent = {
+                        ValueBox(text = if (storage.compactBytes > 0L) "Delete" else "0 B")
+                    },
+                    onClick = {
+                        SubtitleSyncStatus.modelActions?.deleteCompact()
+                        storageRefresh++
+                        NuvioToastController.show("Zipformer Compact model deleted")
+                    },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsNavigationRow(
+                    title = "Temp subtitle files",
+                    description = "${storage.tempSubtitleFiles} cached files (${formatSiftBytes(storage.tempSubtitleBytes)}). Censored & retimed temp files.",
+                    enabled = storage.tempSubtitleFiles > 0,
+                    isTablet = isTablet,
+                    trailingContent = { ValueBox(text = if (storage.tempSubtitleFiles > 0) "Clear" else "Empty") },
+                    onClick = {
+                        val removed = clearSiftTempSubtitles()
+                        storageRefresh++
+                        NuvioToastController.show("Cleared $removed temp subtitle files")
+                    },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsNavigationRow(
+                    title = "Anime cast & learned glossaries",
+                    description = "${storage.knowledgeShows} shows · ${storage.knowledgeTerms} character names & learned dubtitle corrections (${formatSiftBytes(storage.knowledgeBytes)}).",
+                    enabled = storage.knowledgeShows > 0 || storage.knowledgeBytes > 0L,
+                    isTablet = isTablet,
+                    trailingContent = { ValueBox(text = if (storage.knowledgeShows > 0) "Clear" else "Empty") },
+                    onClick = {
+                        SiftShowKnowledge.clearAll()
+                        storageRefresh++
+                        NuvioToastController.show("Cleared anime cast & learned glossaries")
+                    },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                val historyItems = storage.memoryEpisodes + storage.lastUsedEntries
+                val historyBytes = storage.memoryBytes + storage.lastUsedBytes
+                SettingsNavigationRow(
+                    title = "Dubtitle scores & last-used history",
+                    description = "${storage.memoryEpisodes} episode scores · ${storage.lastUsedEntries} last-used picks (${formatSiftBytes(historyBytes)}).",
+                    enabled = historyItems > 0 || historyBytes > 0L,
+                    isTablet = isTablet,
+                    trailingContent = { ValueBox(text = if (historyItems > 0) "Clear" else "Empty") },
+                    onClick = {
+                        DubtitleMemory.clearAll()
+                        SiftLastUsed.clearAll()
+                        storageRefresh++
+                        NuvioToastController.show("Cleared dubtitle scores & last-used history")
+                    },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsNavigationRow(
+                    title = "Clear all Sift cache (keeps speech model)",
+                    description = "Clears temp subtitles, cast glossaries, dubtitle scores, and last-used history (${formatSiftBytes(storage.totalCacheBytes)}). Keeps your downloaded speech model.",
+                    enabled = storage.totalCacheBytes > 0L || storage.tempSubtitleFiles > 0 || historyItems > 0 || storage.knowledgeShows > 0,
+                    isTablet = isTablet,
+                    trailingContent = { ValueBox(text = "Clear all") },
+                    onClick = {
+                        clearAllSiftCacheKeepingModels()
+                        storageRefresh++
+                        NuvioToastController.show("Cleared all Sift cache (kept speech model)")
+                    },
+                )
+            }
+        }
+
+        // 6. Diagnostics
         SettingsSection(title = "Diagnostics", isTablet = isTablet) {
             SettingsGroup(isTablet = isTablet) {
                 SettingsNavigationRow(

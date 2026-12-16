@@ -1,6 +1,6 @@
 # Nuvio Sift for iPhone: handoff (read this first)
 
-Context for any developer or AI agent picking up the iPhone side of Sift. Last updated 2026-12-15.
+Context for any developer or AI agent picking up the iPhone side of Sift. Last updated 2026-12-16.
 
 This repo is `ZEKEyo/NuvioMobile-Sift`, a fork of NuvioMedia/NuvioMobile. **Work on branch `cmp-rewrite`, the default; `main` is legacy.**
 
@@ -37,8 +37,16 @@ All three are on Android TV (with Scene skipping planned). **The iPhone app has 
 - **`update-store-source.yml`** is gated to the upstream repo (`if: github.repository == 'NuvioMedia/NuvioMobile'`), so it doesn't run here.
 - **Xcode 26.6 lacked the iOS 27 APIs this code uses.** That is why the workflow uses the `xcode-27` runner.
 
-## Current state (2026-12-15)
-- **Shipped in `ios-sift-16` (100% parity with `sift-22`):**
+## Current state (2026-12-16)
+- **Shipped in `ios-sift-19` (100% parity with TV `sift-23`):**
+  - **Parakeet TDT 0.6B v2 INT8 Pro speech model (631 MB, single unified model):** pinned commit `84b478d541cdbf0c296a7ab5f1e20a6f8f998114` (`nemo_transducer`), native punctuation & capitalization, 4-thread inference, quiet-speech gain normalization (`k2-fsa/sherpa-onnx#4024`). Completely replaces the 74 MB Zipformer Compact model when installed (Compact kept only as an optional lightweight fallback).
+  - **Fixed `.srt` left-edge shrinking-cue bug + transparent AI Auto-Dubtitle background:** append-only `committedCues` / `committedUntilUs` in `AutoDubtitle.kt` eliminates overlapping shrinking cues as `posUs - 20 s` slides forward, and removes the black/grey bubble behind AI dubtitle text.
+  - **Acoustic speaker-change splitting + hysteresis VAD + "listen-back" anti-hallucination filter (`SiftVoiceProfile.kt`, `SpeechSegmenter.kt`, `SiftAudioListener.kt`):** autocorrelation pitch/timbre fingerprinting splits Person A vs Person B into separate lines, hysteresis onset (`0.55`) + acoustic listen-back re-check + `<420 ms` grunt suppression eliminate `"A."`, `"Us."`, `"Me."`, `"fish"` hallucinations.
+  - **Full English subtitle coverage confirmation + CPU focus mode (`SiftDubtitleCoordinator.kt`, `DubtitleStatus.kt`):** removes the 12-subtitle cap by sweeping ALL unique English subtitles in waves (Wave 1 top 12, then waves of 16), dedupes identical bodies, displays `"Checked all X/Y English subs (Z non-English/dups)"`, and immediately pauses external subtitle scoring when AI Auto-Dubtitle is selected so 100% CPU goes to AI Dubtitle.
+  - **100% free AniList cast glossary + 90–100% dubtitle self-learner (`SiftShowKnowledge.kt`):** fetches character cast names per anime show (zero API keys) and learns recurring `(misheard -> trueWord)` corrections + Word Accuracy % benchmarks whenever a 90–100% dubtitle match is found.
+  - **Organized Sift Storage & Cache manager (`SiftPlatform*.kt`, `SiftPlaybackSettings.kt`, `SiftDiagnostics.kt`):** shows exact disk usage for Parakeet Pro, Zipformer Compact, temp subtitles, anime cast/learned glossaries, and dubtitle/last-used history with granular Delete/Clear buttons + **"Clear all Sift cache (keeps speech model)"**.
+- **`ios-sift-18` is the latest live release** (commit `dabe4978`, run #18 `49565520744`), automatically mirrored to `ZEKEyo/NuvioTV-Sift/releases` (`ios-sift-18` + rolling `ios-latest` SideStore tag).
+- **Shipped in `ios-sift-18` (100% parity with `sift-22`):**
   - **Whole-line AI Auto-Dubtitle look-ahead (zero word-by-word pop-in):** 50 s look-ahead in `SiftAudioListener` (18 s first chunk, 30 s rolling chunks), full look-ahead feed to `AutoDubtitle.update(..., coveredUntilUs)` instead of `+3 s`, cached cue builder, completeness gate, and anti-mutation display lock.
   - **DubTitlerr-inspired AI Dubtitle accuracy & formatting:** dialogue-tuned Silero VAD (`SpeechSegmenter` 0.38 threshold, 192 ms pre-roll/tail, 448 ms hangover, 128 ms min speech), reference-to-dub offset estimation, 1-word & 2-word phonetic episode glossary, high-overlap reference snapping, internal commas, multi-speaker `- ` dashes, sound effects (`[sighs]`, `♪`) & ASS on-screen sign preservation, and hallucination/overlap-word filtering.
   - **100% decoupled Dubtitles from Profanity Filter + clear Settings UI:** `PlayerEngine.ios.kt` now feeds reference subtitles to `AutoDubtitle` even with Profanity Filter OFF (or `Disable profanity filter for anime` ON), and `SiftPlaybackSettings.kt` adds a **Dubtitle status & requirements** row making clear only the English speech model is needed.

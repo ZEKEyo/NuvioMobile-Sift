@@ -52,6 +52,30 @@ object DubtitleMemory {
         }.getOrNull()
     }
 
+    /** Returns `(episodeCount, approxBytes)` for the Sift Storage & Cache screen. */
+    fun storageStats(): Pair<Int, Long> {
+        val index = loadIndex()
+        var bytes = (SiftPreferencesRepository.readString(INDEX_KEY)?.length ?: 0).toLong()
+        var count = 0
+        for (key in index) {
+            val raw = SiftPreferencesRepository.readString(ENTRY_PREFIX + key)
+            if (!raw.isNullOrBlank()) {
+                count++
+                bytes += raw.length.toLong()
+            }
+        }
+        return count to bytes
+    }
+
+    /** Clears all remembered per-episode dubtitle scores. */
+    fun clearAll() {
+        val index = loadIndex()
+        for (key in index) {
+            SiftPreferencesRepository.writeString(ENTRY_PREFIX + key, "")
+        }
+        SiftPreferencesRepository.writeString(INDEX_KEY, "")
+    }
+
     private fun loadIndex(): List<String> {
         val raw = SiftPreferencesRepository.readString(INDEX_KEY) ?: return emptyList()
         return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())

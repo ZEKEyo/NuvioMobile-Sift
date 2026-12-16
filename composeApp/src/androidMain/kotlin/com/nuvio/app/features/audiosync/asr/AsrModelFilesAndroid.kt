@@ -11,10 +11,13 @@ fun AsrModelFiles.isComplete(directory: File, assets: List<AsrModelFiles.Asset>)
     assets.all { asset -> File(directory, asset.name).let { it.isFile && it.length() == asset.size } }
 
 fun AsrModelFiles.format(directory: File): AsrModelFiles.Format = when {
+    isComplete(directory, parakeet) -> AsrModelFiles.Format.ONNX
     isComplete(directory, optimized) -> AsrModelFiles.Format.ORT
     isComplete(directory, legacy) -> AsrModelFiles.Format.ONNX
     else -> throw IOException("Speech model files are incomplete")
 }
+
+fun AsrModelFiles.isParakeet(directory: File): Boolean = isComplete(directory, parakeet)
 
 /**
  * Runtime settings for [format], in the config file sherpa-onnx reads with the provider. None

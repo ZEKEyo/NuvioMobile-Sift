@@ -141,6 +141,23 @@ object DubtitleStatus {
     private const val HUNT_FRESH_MS = 3_000L
     private const val HUNT_MAX_MS = 90_000L
 
+    /** Live summary of how many subtitles in the episode list were checked vs skipped/failed. */
+    data class Coverage(
+        val checked: Int,
+        val totalEnglish: Int,
+        val duplicates: Int,
+        val failed: Int,
+        val totalAll: Int,
+        val done: Boolean,
+    )
+
+    private val coverageState = MutableStateFlow<Coverage?>(null)
+    val coverage: StateFlow<Coverage?> = coverageState.asStateFlow()
+
+    fun publishCoverage(cov: Coverage?) {
+        coverageState.value = cov
+    }
+
     private val progressState = MutableStateFlow<String?>(null)
     /** One line for the subtitle list: what the dubtitle search is doing. */
     val progress: StateFlow<String?> = progressState.asStateFlow()
@@ -177,6 +194,7 @@ object DubtitleStatus {
         huntingSince = null
         state.value = emptyMap()
         progressState.value = null
+        coverageState.value = null
     }
 
     /** The url of the best-matching subtitle, if it counts as a dubtitle. */

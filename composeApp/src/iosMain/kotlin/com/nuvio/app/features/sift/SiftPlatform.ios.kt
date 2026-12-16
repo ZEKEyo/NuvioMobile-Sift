@@ -1,10 +1,63 @@
 package com.nuvio.app.features.sift
 
 import com.nuvio.app.features.audiosync.IosAsrModel
+import kotlinx.cinterop.ExperimentalForeignApi
+import platform.Foundation.NSCachesDirectory
+import platform.Foundation.NSFileManager
+import platform.Foundation.NSFileSize
+import platform.Foundation.NSNumber
+import platform.Foundation.NSSearchPathForDirectoriesInDomains
 import platform.Foundation.NSThread
+import platform.Foundation.NSUserDomainMask
 
 internal actual fun siftSleepMs(ms: Long) {
     if (ms > 0L) NSThread.sleepForTimeInterval(ms.toDouble() / 1000.0)
 }
 
 internal actual fun isSiftSpeechModelReady(): Boolean = IosAsrModel.isReady()
+
+private fun iosTempSubtitlesDirectory(): String? {
+    val caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, true)
+        .firstOrNull() as? String ?: return null
+    return "$caches/subtitles"
+}
+
+@OptIn(ExperimentalForeignApi::class)
+internal actual fun readSiftDiskUsage(): SiftDiskUsage {
+    val (pro, compact, _) = IosAsrModel.diskUsageBytes()
+    var subFiles = 0
+    var subBytes = 0L
+    val dir = iosTempSubtitlesDirectory()
+    if (dir != null) {
+        val fm = NSFileManager.defaultManager
+        val items = fm.contentsOfDirectoryAtPath(dir, null)
+        if (items != null) {
+            for (item in items) {
+                val name = item as? String ?: continue
+                val attrs = fm.attributesOfItemAtPath("$dir/$name", null) ?: continue
+                val size = (attrs[NSFileSize] as? NSNumber)?.longLongValue ?: 0L
+                subFiles++
+                subBytes += size
+            }
+        }
+    }
+    return SiftDiskUsage(
+        parakeetBytes = pro,
+        compactBytes = compact,
+        tempSubtitleFiles = subFiles,
+        tempSubtitleBytes = subBytes,
+    )
+}
+
+@OptIn(ExperimentalForeignApi::class)
+internal actual fun clearSiftTempSubtitles(): Int {
+    val dir = iosTempSubtitlesDirectory() ?: return 0
+    val fm = NSFileManager.defaultManager
+    val items = fm.contentsOfDirectoryAtPath(dir, null) ?: return 0
+    var removed = 0
+    for (item in items) {
+        val name = item as? String ?: continue
+        if (fm.removeItemAtPath("$dir/$name", null)) removed++
+    }
+    return removed
+}

@@ -59,44 +59,85 @@ internal class IosAudioSyncSpotReader(private val bridge: AudioSyncNativeBridge)
 private class IosSpeechToText(private val native: AudioSyncNativeRecognizer) : SpeechToText {
     override fun transcribe(samples: FloatArray): List<Pair<Double, String>> {
         if (samples.isEmpty()) return emptyList()
-        val data = samples.usePinned { pinned ->
-            NSData.create(bytes = pinned.addressOf(0), length = (samples.size * 4).convert())
+        // Normalize quiet anime dialogue (addresses k2-fsa/sherpa-onnx#4024 on Parakeet & boosts Zipformer).
+        val normalized = normalizeAsrGain(samples)
+        val data = normalized.usePinned { pinned ->
+            NSData.create(bytes = pinned.addressOf(0), length = (normalized.size * 4).convert())
         }
-        val transcript = native.transcribe(data, samples.size)
+        val transcript = native.transcribe(data, normalized.size)
         return AsrTokens.merge(transcript.tokens, transcript.timestamps)
+    }
+
+    private fun normalizeAsrGain(samples: FloatArray): FloatArray {
+        var peak = 0f
+        for (s in samples) {
+            val a = if (s < 0f) -s else s
+            if (a > peak) peak = a
+        }
+        if (peak < 0.012f || peak >= 0.60f) return samples
+        val gain = (0.78f / peak).coerceAtMost(12f)
+        return FloatArray(samples.size) { i -> (samples[i] * gain).coerceIn(-0.98f, 0.98f) }
     }
 }
 
 internal object IosSharedRecognizer {
-    private const val THREADS = 2
+    private const val COMPACT_THREADS = 2
+    private const val PARAKEET_THREADS = 4
     private const val IDLE_RELEASE_MS = 60_000L
 
     private val lock = SynchronizedObject()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var native: AudioSyncNativeRecognizer? = null
     private var speechToText: SpeechToText? = null
+    private var loadedModelType: String? = null
     private var users = 0
     private var releaseJob: Job? = null
+
+    fun invalidate() {
+        synchronized(lock) {
+            if (users == 0) {
+                releaseJob?.cancel()
+                releaseJob = null
+                native?.close()
+                native = null
+                speechToText = null
+                loadedModelType = null
+            }
+        }
+    }
 
     fun acquire(bridge: AudioSyncNativeBridge): SpeechToText? {
         synchronized(lock) {
             releaseJob?.cancel()
             releaseJob = null
-            speechToText?.let {
-                users++
-                return it
-            }
             val files = IosAsrModel.recognizerFiles() ?: return null
+            if (speechToText != null && (loadedModelType == files.modelType || users > 0)) {
+                users++
+                return speechToText
+            }
+            if (native != null) {
+                native?.close()
+                native = null
+                speechToText = null
+                loadedModelType = null
+            }
+            val threads = if (files.isParakeet) PARAKEET_THREADS else COMPACT_THREADS
             val created = bridge.createRecognizer(
                 encoder = files.encoder,
                 decoder = files.decoder,
                 joiner = files.joiner,
                 tokens = files.tokens,
-                threads = THREADS,
+                threads = threads,
                 provider = files.provider,
+                modelType = files.modelType,
             ) ?: return null
             native = created
+            loadedModelType = files.modelType
             users = 1
+            com.nuvio.app.features.sift.SiftDiagnostics.record(
+                "ASR",
+                "loaded ${IosAsrModel.activeModelLabel()} (type=${files.modelType}, threads=$threads)",
+            )
             return IosSpeechToText(created).also { speechToText = it }
         }
     }

@@ -14,6 +14,7 @@ import kotlinx.atomicfu.locks.synchronized
  */
 internal class SpeechSegmenter(
     private val speechThreshold: Float = SPEECH_THRESHOLD,
+    private val onsetThreshold: Float = speechThreshold,
     private val prerollFrames: Int = PREROLL_FRAMES,
     private val tailFrames: Int = TAIL_FRAMES,
     private val hangoverFrames: Int = HANGOVER_FRAMES,
@@ -23,6 +24,7 @@ internal class SpeechSegmenter(
 ) : SpeechAnalyzer.ChunkListener {
     constructor(onSegment: (startFrame: Int, samples: FloatArray) -> Unit) : this(
         speechThreshold = SPEECH_THRESHOLD,
+        onsetThreshold = SPEECH_THRESHOLD,
         prerollFrames = PREROLL_FRAMES,
         tailFrames = TAIL_FRAMES,
         hangoverFrames = HANGOVER_FRAMES,
@@ -47,9 +49,8 @@ internal class SpeechSegmenter(
     private fun onChunkLocked(frame: Int, chunk: FloatArray, probability: Float) {
         if (frame != expectedFrame) flushPending()
         expectedFrame = frame + 1
-        val speech = probability >= speechThreshold
         if (!inSpeech) {
-            if (speech) {
+            if (probability >= onsetThreshold) {
                 inSpeech = true
                 startFrame = frame - preroll.size
                 lastSpeechFrame = frame
@@ -64,7 +65,7 @@ internal class SpeechSegmenter(
             return
         }
         append(chunk)
-        if (speech) lastSpeechFrame = frame
+        if (probability >= speechThreshold) lastSpeechFrame = frame
         if (frame - lastSpeechFrame > hangoverFrames || bufferFrames >= maxSegmentFrames) finish()
     }
 

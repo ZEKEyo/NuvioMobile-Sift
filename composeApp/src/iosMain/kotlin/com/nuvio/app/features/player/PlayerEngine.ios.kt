@@ -192,6 +192,15 @@ actual fun PlatformPlayerSurface(
         dubtitleCoordinator.setAnimeContent(isAnimeSession)
     }
 
+    LaunchedEffect(sourceUrl, isAnimeSession, DubtitleStatus.showTitle, DubtitleStatus.currentContentKey) {
+        com.nuvio.app.features.sift.dubtitle.SiftShowKnowledge.prepareForShow(
+            scope = coroutineScope,
+            showKey = com.nuvio.app.features.sift.SiftLastUsed.currentShowKey ?: DubtitleStatus.currentContentKey,
+            showTitle = DubtitleStatus.showTitle,
+            isAnime = isAnimeSession,
+        )
+    }
+
     LaunchedEffect(dubtitleCoordinator, externalSubtitles, siftSettings.showPresumedIncorrectSubtitles) {
         val headersByUrl = externalSubtitles.associate { it.url to it.headers.orEmpty() }
         SubtitleRepository.addonSubtitles.collect { addonSubs ->
@@ -832,6 +841,7 @@ actual fun PlatformPlayerSurface(
             val settingsNow = latestSiftSettings.value
             val autoDubNow = com.nuvio.app.features.sift.dubtitle.AutoDubtitle.active
             if (autoDubNow && !wasAutoDubActive) {
+                dubtitleCoordinator.pauseForAutoDubtitle()
                 siftAudioListener?.onAutoDubtitleActivated(posUs)
             }
             wasAutoDubActive = autoDubNow

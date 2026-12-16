@@ -28,4 +28,7 @@ internal object SharedRecognizer {
 
     /** Gives back an acquired recogniser; it is closed once nobody has used it for a while. */
     fun release() = cache.release()
+
+    /** Drops any idle cached recogniser so a newly downloaded/switched model loads immediately. */
+    fun invalidateIfUnused() = cache.invalidateIfUnused()
 }

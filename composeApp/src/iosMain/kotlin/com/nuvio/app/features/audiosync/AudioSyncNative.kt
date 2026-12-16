@@ -47,6 +47,7 @@ interface AudioSyncNativeBridge {
         tokens: String,
         threads: Int,
         provider: String,
+        modelType: String,
     ): AudioSyncNativeRecognizer?
 
     fun downloadFile(

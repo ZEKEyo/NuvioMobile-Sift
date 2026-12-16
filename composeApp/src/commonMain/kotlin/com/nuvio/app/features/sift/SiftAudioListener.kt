@@ -61,6 +61,12 @@ internal class SiftAudioListener(
     private val seekGeneration = atomic(0)
     private val dubtitleSpotsSampled = atomic(false)
     private var totalWordsHeard = 0
+    private var droppedHallucinations = 0
+    private var speakerBreaksDetected = 0
+    private var totalAsrMs = 0L
+    private var totalAudioMs = 0L
+    private var lastVoiceProfile: SiftVoiceProfile.Fingerprint? = null
+    private var lastVoiceEndUs: Long = Long.MIN_VALUE
     private var lastReadFailure: String? = null
     private var unavailableNotified = false
     private var firstContinuousRead = true
@@ -185,11 +191,11 @@ internal class SiftAudioListener(
                         return
                     }
                     val activeRecognizer = recognizer
-                    // Dialogue-friendly VAD thresholds: catches softer anime dub lines & short
-                    // exclamations ("Hey!", "No!", "Wait!") over background music without clipping
-                    // opening syllables or splitting mid-sentence pauses.
+                    // Hysteresis VAD: higher onset (0.55) rejects brief fight grunts & breaths,
+                    // while lower keep-alive (0.36) preserves soft sentence endings without clipping.
                     val seg = SpeechSegmenter(
-                        speechThreshold = 0.38f,
+                        speechThreshold = 0.36f,
+                        onsetThreshold = 0.55f,
                         prerollFrames = 6,
                         tailFrames = 6,
                         hangoverFrames = 14,
@@ -423,11 +429,55 @@ internal class SiftAudioListener(
             return
         }
 
+        val segDurationMs = samples.size.toLong() * 1_000L / SileroVad.SAMPLE_RATE
+        val voice = SiftVoiceProfile.analyze(samples, SileroVad.SAMPLE_RATE)
+        val t0 = kotlin.time.TimeSource.Monotonic.markNow()
         val words = runCatching { recognizer.transcribe(samples) }.getOrElse { error ->
             log("Sift transcribe failed: ${error.message}")
             return
         }
+        val elapsedMs = t0.elapsedNow().inWholeMilliseconds
         if (released.value) return
+        totalAsrMs += elapsedMs
+        totalAudioMs += segDurationMs
+
+        // Acoustic "listen-back" anti-hallucination gate for short/suspicious bursts (e.g. "hmph" -> "fish"):
+        // Re-listen to a slightly shifted/trimmed slice; real words repeat consistently, grunts flip/vanish.
+        val suspiciousShort = words.isNotEmpty() && words.size <= 2 &&
+            (segDurationMs < 650L || voice.voicedRatio < 0.22f)
+        if (suspiciousShort && !forSiftEngine.and(engine.isListening())) {
+            val slice = SiftVoiceProfile.shiftedSliceForReCheck(samples, SileroVad.SAMPLE_RATE)
+            if (slice != null) {
+                val recheck = runCatching { recognizer.transcribe(slice) }.getOrDefault(emptyList())
+                if (!SiftVoiceProfile.reCheckConfirms(words.map { it.second }, recheck.map { it.second })) {
+                    droppedHallucinations++
+                    val droppedText = words.joinToString(" ") { it.second }
+                    val secondText = recheck.joinToString(" ") { it.second }
+                    if (droppedHallucinations <= 12 || droppedHallucinations % 10 == 0) {
+                        SiftDiagnostics.record(
+                            "Hallucination",
+                            "dropped \"$droppedText\" (${segDurationMs}ms, voiced=${(voice.voicedRatio * 100).toInt()}%, recheck=\"$secondText\")",
+                        )
+                    }
+                    return
+                }
+            }
+        }
+
+        // Detect voice-change speaker turns (e.g. deep male vs young/female voice) so AutoDubtitle
+        // never glues Person B's response onto Person A's line.
+        if (forSiftEngine && words.isNotEmpty()) {
+            val gapSincePrevUs = if (lastVoiceEndUs != Long.MIN_VALUE) startUs - lastVoiceEndUs else Long.MAX_VALUE
+            if (gapSincePrevUs in 0L..4_000_000L && SiftVoiceProfile.isDifferentSpeaker(lastVoiceProfile, voice)) {
+                speakerBreaksDetected++
+                com.nuvio.app.features.sift.dubtitle.AutoDubtitle.recordSpeakerBreak(startUs)
+            }
+            if (voice.voicedRatio >= 0.18f || voice.pitchHz > 60f) {
+                lastVoiceProfile = voice
+                lastVoiceEndUs = endUs
+            }
+        }
+
         val profanityListening = engine.isListening()
         val heardWords = SiftWordTiming.toHeardWords(
             segmentStartUs = startUs,
@@ -448,7 +498,11 @@ internal class SiftAudioListener(
             totalWordsHeard += heardWords.size
             if (prevBucket == 0 || totalWordsHeard / 25 > prevBucket) {
                 val sample = heardWords.take(4).joinToString(" ") { it.text }
-                SiftDiagnostics.record("Listener", "heard $totalWordsHeard words total (e.g. \"$sample\")")
+                val rtf = if (totalAudioMs > 0L) (totalAsrMs * 100L / totalAudioMs) else 0L
+                SiftDiagnostics.record(
+                    "Listener",
+                    "heard $totalWordsHeard words (e.g. \"$sample\") · asr=${rtf}%RT dropped=$droppedHallucinations turns=$speakerBreaksDetected",
+                )
             }
             onHeardWords(heardWords)
         }

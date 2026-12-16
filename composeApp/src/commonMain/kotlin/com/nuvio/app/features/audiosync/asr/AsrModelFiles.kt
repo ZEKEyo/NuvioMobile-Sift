@@ -18,10 +18,26 @@ object AsrModelFiles {
         optimized.last(),
     )
 
+    /**
+     * NVIDIA Parakeet TDT 0.6B v2 (INT8) for sherpa-onnx: unified Pro English speech model
+     * with native punctuation (`. , ? !`), truecasing, and drastically lower WER (~6.4% vs ~15%).
+     * Replaces the 74 MB Zipformer model completely when downloaded.
+     */
+    val parakeet = listOf(
+        Asset("encoder.int8.onnx", 652_282_309L, "92a10bd9c23936ea0566c29f963bc57c2a5df4261b6a8921c39abea66557ca8b"),
+        Asset("decoder.int8.onnx", 7_257_753L, "4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41"),
+        Asset("joiner.int8.onnx", 1_739_080L, "77a29f3e5ac7d37074e0af465391b80f314015d5b97f0f90c6c7767f1d56f428"),
+        Asset("tokens.txt", 9_384L, "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d"),
+    )
+
     const val TOKENS = "tokens.txt"
     const val DOWNLOAD_MB = 74
+    const val PARAKEET_DOWNLOAD_MB = 631
     const val ONNX_VERSION = "gigaspeech-2023-12-12"
     const val ORT_VERSION = "$ONNX_VERSION-ort-v1"
+    const val PARAKEET_VERSION = "parakeet-tdt-0.6b-v2-int8"
+    const val ZIPFORMER_MODEL_TYPE = "transducer"
+    const val PARAKEET_MODEL_TYPE = "nemo_transducer"
 
     /**
      * Where the ORT conversion of the upstream files below is hosted, or null to use the upstream
@@ -34,6 +50,10 @@ object AsrModelFiles {
     /** The upstream model repository, pinned to a commit so its files cannot change under us. */
     const val ONNX_DOWNLOAD =
         "https://huggingface.co/k2-fsa/sherpa-onnx-zipformer-gigaspeech-2023-12-12/resolve/f7515a672ffb69232794aaaa44a0a360f7f25cd1/"
+
+    /** Pinned HuggingFace commit for NVIDIA Parakeet TDT 0.6B v2 INT8 (sherpa-onnx). */
+    const val PARAKEET_DOWNLOAD =
+        "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/84b478d541cdbf0c296a7ab5f1e20a6f8f998114/"
 
     /** Upstream names of [legacy], by local name. */
     val ONNX_UPSTREAM_NAMES = mapOf(

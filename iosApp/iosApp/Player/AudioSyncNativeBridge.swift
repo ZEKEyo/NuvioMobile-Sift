@@ -71,7 +71,8 @@ final class AudioSyncNativeBridgeImpl: NSObject, AudioSyncNativeBridge {
         joiner: String,
         tokens: String,
         threads: Int32,
-        provider: String
+        provider: String,
+        modelType: String
     ) -> (any AudioSyncNativeRecognizer)? {
         AudioSyncSherpaRecognizer(
             encoder: encoder,
@@ -79,7 +80,8 @@ final class AudioSyncNativeBridgeImpl: NSObject, AudioSyncNativeBridge {
             joiner: joiner,
             tokens: tokens,
             threads: threads,
-            provider: provider
+            provider: provider,
+            modelType: modelType
         )
     }
 
@@ -612,8 +614,9 @@ final class AudioSyncSherpaRecognizer: NSObject, AudioSyncNativeRecognizer {
     private let lock = NSLock()
     private var recognizer: OpaquePointer?
 
-    init?(encoder: String, decoder: String, joiner: String, tokens: String, threads: Int32, provider: String) {
-        let strings = [encoder, decoder, joiner, tokens, provider, "transducer", "greedy_search"].map { strdup($0) }
+    init?(encoder: String, decoder: String, joiner: String, tokens: String, threads: Int32, provider: String, modelType: String) {
+        let resolvedType = modelType.isEmpty ? "transducer" : modelType
+        let strings = [encoder, decoder, joiner, tokens, provider, resolvedType, "greedy_search"].map { strdup($0) }
         defer { strings.forEach { free($0) } }
         var config = SherpaOnnxOfflineRecognizerConfig()
         config.feat_config.sample_rate = audioSyncSampleRate

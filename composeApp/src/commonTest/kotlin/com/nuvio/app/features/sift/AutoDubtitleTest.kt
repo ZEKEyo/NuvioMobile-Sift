@@ -122,4 +122,89 @@ class AutoDubtitleTest {
         AutoDubtitle.update(noisyWords, playheadUs = 5_100_000L, coveredUntilUs = 12_000_000L)
         assertEquals("The door opened.", AutoDubtitle.line.value)
     }
+
+    @Test
+    fun slidingWindowNeverEmitsShrinkingDuplicateSrtCues() {
+        AutoDubtitle.active = true
+        val sentence = listOf(
+            HeardWord(25_280_000L, 25_600_000L, "Damn,"),
+            HeardWord(25_650_000L, 25_950_000L, "his"),
+            HeardWord(26_000_000L, 26_300_000L, "legs"),
+            HeardWord(26_350_000L, 26_650_000L, "are"),
+            HeardWord(26_700_000L, 26_950_000L, "as"),
+            HeardWord(27_000_000L, 27_350_000L, "hard"),
+            HeardWord(27_400_000L, 27_650_000L, "as"),
+            HeardWord(27_700_000L, 28_130_000L, "iron."),
+        )
+        // First tick commits the full sentence.
+        AutoDubtitle.update(sentence, playheadUs = 25_500_000L, coveredUntilUs = 35_000_000L)
+        assertEquals("Damn, his legs are as hard as iron.", AutoDubtitle.line.value)
+
+        // Simulate posUs - 20 s sliding past the first words on later ticks.
+        for (drop in 1 until sentence.size) {
+            AutoDubtitle.update(
+                sentence.drop(drop),
+                playheadUs = 45_000_000L + drop * 500_000L,
+                coveredUntilUs = 60_000_000L,
+            )
+        }
+        val (srt, count) = AutoDubtitle.exportSrt()
+        assertEquals(1, count, "Expected exactly 1 SRT cue, got $count:\n$srt")
+        assertTrue(srt.contains("Damn, his legs are as hard as iron."))
+    }
+
+    @Test
+    fun speakerChangeBreakSplitsDifferentCharactersIntoSeparateCues() {
+        AutoDubtitle.active = true
+        AutoDubtitle.recordSpeakerBreak(11_100_000L)
+        val dialogue = listOf(
+            HeardWord(10_000_000L, 10_300_000L, "Are"),
+            HeardWord(10_350_000L, 10_600_000L, "you"),
+            HeardWord(10_650_000L, 11_000_000L, "ready?"),
+            HeardWord(11_200_000L, 11_550_000L, "Always"),
+            HeardWord(11_600_000L, 12_000_000L, "ready."),
+        )
+        AutoDubtitle.update(dialogue, playheadUs = 10_200_000L, coveredUntilUs = 20_000_000L)
+        assertEquals("Are you ready?", AutoDubtitle.line.value)
+
+        AutoDubtitle.update(dialogue, playheadUs = 11_400_000L, coveredUntilUs = 20_000_000L)
+        assertEquals("Always ready.", AutoDubtitle.line.value)
+    }
+
+    @Test
+    fun suppressesShortGruntHallucinationsAndAppliesShowGlossaryAndCorrections() {
+        AutoDubtitle.active = true
+        AutoDubtitle.setShowGlossary(listOf("Killua", "Netero"))
+        AutoDubtitle.setLearnedCorrections(mapOf("kelua" to "Killua", "natural" to "Netero"))
+
+        val words = listOf(
+            HeardWord(12_367_000L, 12_572_000L, "a"), // 205 ms grunt hallucination -> dropped
+            HeardWord(13_472_000L, 13_732_000L, "us"), // 260 ms grunt hallucination -> dropped
+            HeardWord(15_000_000L, 15_400_000L, "kelua"),
+            HeardWord(15_450_000L, 15_800_000L, "watched"),
+            HeardWord(15_850_000L, 16_300_000L, "natural"),
+        )
+        AutoDubtitle.update(words, playheadUs = 12_400_000L, coveredUntilUs = 25_000_000L)
+        assertNull(AutoDubtitle.line.value)
+
+        AutoDubtitle.update(words, playheadUs = 15_200_000L, coveredUntilUs = 25_000_000L)
+        assertEquals("Killua watched Netero.", AutoDubtitle.line.value)
+    }
+
+    @Test
+    fun voiceProfileDetectsDifferentSpeakersAndValidatesReCheck() {
+        fun sine(freqHz: Double, seconds: Double = 0.5): FloatArray {
+            val sr = 16_000
+            val n = (sr * seconds).toInt()
+            return FloatArray(n) { i ->
+                (0.5 * kotlin.math.sin(2.0 * kotlin.math.PI * freqHz * i / sr)).toFloat()
+            }
+        }
+        val lowVoice = SiftVoiceProfile.analyze(sine(120.0))
+        val highVoice = SiftVoiceProfile.analyze(sine(260.0))
+        assertTrue(SiftVoiceProfile.isDifferentSpeaker(lowVoice, highVoice))
+        assertTrue(!SiftVoiceProfile.isDifferentSpeaker(lowVoice, lowVoice))
+        assertTrue(!SiftVoiceProfile.reCheckConfirms(listOf("fish"), listOf("uh")))
+        assertTrue(SiftVoiceProfile.reCheckConfirms(listOf("okay"), listOf("okay")))
+    }
 }

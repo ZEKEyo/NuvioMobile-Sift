@@ -54,6 +54,18 @@ internal class SharedResource<T : Any>(
         pendingClose = scheduler.schedule({ closeIfUnused(idleGeneration) }, keepAliveMs, TimeUnit.MILLISECONDS)
     }
 
+    /** Drops an idle cached instance immediately (e.g. after switching speech model tiers). */
+    fun invalidateIfUnused() = synchronized(loadLock) {
+        val resource = synchronized(stateLock) state@ {
+            if (users != 0) return@state null
+            generation++
+            pendingClose?.cancel(false)
+            pendingClose = null
+            instance.also { instance = null }
+        }
+        resource?.let(dispose)
+    }
+
     private fun closeIfUnused(idleGeneration: Long) = synchronized(loadLock) {
         val resource = synchronized(stateLock) state@ {
             // A cancelled task may already have started. It must not close a resource that
