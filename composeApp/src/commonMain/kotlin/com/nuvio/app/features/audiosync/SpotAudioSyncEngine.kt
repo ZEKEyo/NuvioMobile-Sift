@@ -190,7 +190,7 @@ internal class SpotAudioSyncEngine(
         }
 
     @Volatile
-    var samplingMode: AudioSamplingMode = AudioSamplingMode.LOW
+    var samplingMode: AudioSamplingMode = AudioSamplingMode.HIGH
         set(value) {
             field = value
             if (value != AudioSamplingMode.OFF && spotDeclined) {

@@ -23,13 +23,13 @@ data class SiftSettingsSnapshot(
     val lastUsed: Boolean = true,
     val subtitlesPerAddon: Int = 0,
     val showPresumedIncorrectSubtitles: Boolean = false,
-    val parallelConnectionsEnabled: Boolean = false,
+    val parallelConnectionsEnabled: Boolean = true,
     val parallelConnectionCount: Int = 4,
-    val parallelChunkSizeKb: Int = 4096,
+    val parallelChunkSizeKb: Int = 16384,
     val mpvCacheEnabled: Boolean = true,
-    val mpvDemuxerMaxBytesMb: Int = 150,
-    val mpvDemuxerMaxBackBytesMb: Int = 50,
-    val mpvReadaheadSecs: Int = 60,
+    val mpvDemuxerMaxBytesMb: Int = 160,
+    val mpvDemuxerMaxBackBytesMb: Int = 80,
+    val mpvReadaheadSecs: Int = 80,
 ) {
     /** True when profanity censoring should be active for the current item. */
     fun effectiveRemoveProfanity(isAnime: Boolean): Boolean =
@@ -138,25 +138,25 @@ object SiftPreferencesRepository {
     private val _showPresumedIncorrectSubtitles = MutableStateFlow(false)
     val showPresumedIncorrectSubtitles: StateFlow<Boolean> = _showPresumedIncorrectSubtitles.asStateFlow()
 
-    private val _parallelConnectionsEnabled = MutableStateFlow(false)
+    private val _parallelConnectionsEnabled = MutableStateFlow(true)
     val parallelConnectionsEnabled: StateFlow<Boolean> = _parallelConnectionsEnabled.asStateFlow()
 
     private val _parallelConnectionCount = MutableStateFlow(4)
     val parallelConnectionCount: StateFlow<Int> = _parallelConnectionCount.asStateFlow()
 
-    private val _parallelChunkSizeKb = MutableStateFlow(4096)
+    private val _parallelChunkSizeKb = MutableStateFlow(16384)
     val parallelChunkSizeKb: StateFlow<Int> = _parallelChunkSizeKb.asStateFlow()
 
     private val _mpvCacheEnabled = MutableStateFlow(true)
     val mpvCacheEnabled: StateFlow<Boolean> = _mpvCacheEnabled.asStateFlow()
 
-    private val _mpvDemuxerMaxBytesMb = MutableStateFlow(150)
+    private val _mpvDemuxerMaxBytesMb = MutableStateFlow(160)
     val mpvDemuxerMaxBytesMb: StateFlow<Int> = _mpvDemuxerMaxBytesMb.asStateFlow()
 
-    private val _mpvDemuxerMaxBackBytesMb = MutableStateFlow(50)
+    private val _mpvDemuxerMaxBackBytesMb = MutableStateFlow(80)
     val mpvDemuxerMaxBackBytesMb: StateFlow<Int> = _mpvDemuxerMaxBackBytesMb.asStateFlow()
 
-    private val _mpvReadaheadSecs = MutableStateFlow(60)
+    private val _mpvReadaheadSecs = MutableStateFlow(80)
     val mpvReadaheadSecs: StateFlow<Int> = _mpvReadaheadSecs.asStateFlow()
 
     private val _settings = MutableStateFlow(SiftSettingsSnapshot())
@@ -206,13 +206,13 @@ object SiftPreferencesRepository {
         _lastUsed.value = load?.invoke(LAST_USED_KEY) ?: true
         _subtitlesPerAddon.value = loadString?.invoke(SUBTITLES_PER_ADDON_KEY)?.toIntOrNull()?.coerceIn(0, 50) ?: 0
         _showPresumedIncorrectSubtitles.value = load?.invoke(SHOW_PRESUMED_INCORRECT_SUBS_KEY) ?: false
-        _parallelConnectionsEnabled.value = load?.invoke(PARALLEL_CONNECTIONS_ENABLED_KEY) ?: false
+        _parallelConnectionsEnabled.value = load?.invoke(PARALLEL_CONNECTIONS_ENABLED_KEY) ?: true
         _parallelConnectionCount.value = loadString?.invoke(PARALLEL_CONNECTION_COUNT_KEY)?.toIntOrNull()?.coerceIn(2, 12) ?: 4
-        _parallelChunkSizeKb.value = loadString?.invoke(PARALLEL_CHUNK_SIZE_KB_KEY)?.toIntOrNull()?.coerceIn(512, 16384) ?: 4096
+        _parallelChunkSizeKb.value = loadString?.invoke(PARALLEL_CHUNK_SIZE_KB_KEY)?.toIntOrNull()?.coerceIn(512, 16384) ?: 16384
         _mpvCacheEnabled.value = load?.invoke(MPV_CACHE_ENABLED_KEY) ?: true
-        _mpvDemuxerMaxBytesMb.value = loadString?.invoke(MPV_DEMUXER_MAX_BYTES_MB_KEY)?.toIntOrNull()?.coerceIn(32, 512) ?: 150
-        _mpvDemuxerMaxBackBytesMb.value = loadString?.invoke(MPV_DEMUXER_MAX_BACK_BYTES_MB_KEY)?.toIntOrNull()?.coerceIn(16, 256) ?: 50
-        _mpvReadaheadSecs.value = loadString?.invoke(MPV_READAHEAD_SECS_KEY)?.toIntOrNull()?.coerceIn(10, 300) ?: 60
+        _mpvDemuxerMaxBytesMb.value = loadString?.invoke(MPV_DEMUXER_MAX_BYTES_MB_KEY)?.toIntOrNull()?.coerceIn(32, 512) ?: 160
+        _mpvDemuxerMaxBackBytesMb.value = loadString?.invoke(MPV_DEMUXER_MAX_BACK_BYTES_MB_KEY)?.toIntOrNull()?.coerceIn(16, 256) ?: 80
+        _mpvReadaheadSecs.value = loadString?.invoke(MPV_READAHEAD_SECS_KEY)?.toIntOrNull()?.coerceIn(10, 300) ?: 80
         loadedProfileId = profileId
         publishSnapshot()
     }
@@ -243,12 +243,12 @@ object SiftPreferencesRepository {
 
     fun resetBufferAndNetworkDefaults() {
         setMpvCacheEnabled(true)
-        setMpvDemuxerMaxBytesMb(150)
-        setMpvDemuxerMaxBackBytesMb(50)
-        setMpvReadaheadSecs(60)
-        setParallelConnectionsEnabled(false)
+        setMpvDemuxerMaxBytesMb(160)
+        setMpvDemuxerMaxBackBytesMb(80)
+        setMpvReadaheadSecs(80)
+        setParallelConnectionsEnabled(true)
         setParallelConnectionCount(4)
-        setParallelChunkSizeKb(4096)
+        setParallelChunkSizeKb(16384)
     }
 
     fun setSubtitlesPerAddon(limit: Int) = updateInt(_subtitlesPerAddon, SUBTITLES_PER_ADDON_KEY, limit.coerceIn(0, 50))
@@ -278,6 +278,13 @@ object SiftPreferencesRepository {
         setLastUsed(true)
         setSubtitlesPerAddon(0)
         setShowPresumedIncorrectSubtitles(false)
+        setParallelConnectionsEnabled(true)
+        setParallelConnectionCount(4)
+        setParallelChunkSizeKb(16384)
+        setMpvCacheEnabled(true)
+        setMpvDemuxerMaxBytesMb(160)
+        setMpvDemuxerMaxBackBytesMb(80)
+        setMpvReadaheadSecs(80)
     }
 
     private fun update(state: MutableStateFlow<Boolean>, key: String, enabled: Boolean) {

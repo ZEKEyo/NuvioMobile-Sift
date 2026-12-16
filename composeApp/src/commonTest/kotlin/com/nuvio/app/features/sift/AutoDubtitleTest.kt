@@ -207,4 +207,67 @@ class AutoDubtitleTest {
         assertTrue(!SiftVoiceProfile.reCheckConfirms(listOf("fish"), listOf("uh")))
         assertTrue(SiftVoiceProfile.reCheckConfirms(listOf("okay"), listOf("okay")))
     }
+
+    @Test
+    fun commonEnglishWordsAreNeverReplacedByAnimeCharacterNames() {
+        AutoDubtitle.setShowGlossary(listOf("Gon", "Ging", "Killua", "Netero", "Silva", "Aunt", "Kite", "Palm"))
+        // Common English words ("got", "going", "slowly", "amount", "matter") must NEVER become
+        // character names ("Gon", "Ging", "Silva", "Aunt", "Master"), while real misheard names
+        // ("kilo" -> "Killua", "netaro" -> "Netero", exact "gon" -> "Gon") still fix cleanly!
+        val cue1 = AutoDubtitle.formatCue(
+            words = listOf(
+                HeardWord(1_000_000L, 1_200_000L, "We"),
+                HeardWord(1_250_000L, 1_450_000L, "still"),
+                HeardWord(1_500_000L, 1_750_000L, "got"),
+                HeardWord(1_800_000L, 2_000_000L, "lots"),
+                HeardWord(2_050_000L, 2_200_000L, "of"),
+                HeardWord(2_250_000L, 2_500_000L, "time."),
+            ),
+            startUs = 1_000_000L,
+            endUs = 2_500_000L,
+        )
+        assertEquals("We still got lots of time.", cue1)
+
+        val cue2 = AutoDubtitle.formatCue(
+            words = listOf(
+                HeardWord(3_000_000L, 3_200_000L, "I'm"),
+                HeardWord(3_250_000L, 3_550_000L, "going"),
+                HeardWord(3_600_000L, 3_750_000L, "to"),
+                HeardWord(3_800_000L, 4_100_000L, "bed."),
+            ),
+            startUs = 3_000_000L,
+            endUs = 4_100_000L,
+        )
+        assertEquals("I'm going to bed.", cue2)
+
+        val cue3 = AutoDubtitle.formatCue(
+            words = listOf(
+                HeardWord(5_000_000L, 5_300_000L, "Oh"),
+                HeardWord(5_350_000L, 5_600_000L, "Man,"),
+                HeardWord(5_650_000L, 5_950_000L, "kilo"),
+                HeardWord(6_000_000L, 6_300_000L, "and"),
+                HeardWord(6_350_000L, 6_700_000L, "netaro"),
+                HeardWord(6_750_000L, 7_000_000L, "helped"),
+                HeardWord(7_050_000L, 7_300_000L, "gon."),
+            ),
+            startUs = 5_000_000L,
+            endUs = 7_300_000L,
+        )
+        assertEquals("Oh man, Killua and Netero helped Gon.", cue3)
+    }
+
+    @Test
+    fun sentenceRefinerRepairsGrammarHomophonesAndStrayCaps() {
+        val r1 = com.nuvio.app.features.sift.dubtitle.SiftSentenceRefiner.refine("You're never get the ball from him.")
+        assertEquals("You'll never get the ball from him.", r1)
+
+        val r2 = com.nuvio.app.features.sift.dubtitle.SiftSentenceRefiner.refine("We're only used half of the time limit.")
+        assertEquals("We've only used half of the time limit.", r2)
+
+        val r3 = com.nuvio.app.features.sift.dubtitle.SiftSentenceRefiner.refine("He's fainting for the ball, but he's really going for my stomach!")
+        assertEquals("He's feinting for the ball, but he's really going for my stomach!", r3)
+
+        val r4 = com.nuvio.app.features.sift.dubtitle.SiftSentenceRefiner.refine("As a Master of fact, where Are your manners, old Man?")
+        assertEquals("As a matter of fact, where are your manners, old man?", r4)
+    }
 }

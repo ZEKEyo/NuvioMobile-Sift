@@ -243,9 +243,14 @@ internal class SiftAudioListener(
                     )
                     feedToSiftEngine = true
                     analyzer.reset()
+                    val cancelledBySeek = seekGeneration.value != gen && !released.value
+                    if (cancelledBySeek && spotMaxUs <= 0L) {
+                        // A startup resume-seek cancelled the spot pass before any PCM arrived; retry once settled.
+                        dubtitleSpotsSampled.value = false
+                    }
                     SiftDiagnostics.record(
                         "Listener",
-                        "dubtitle spot pass finished (maxUs=$spotMaxUs, wordsSoFar=$totalWordsHeard)",
+                        "dubtitle spot pass finished (maxUs=$spotMaxUs, wordsSoFar=$totalWordsHeard${if (cancelledBySeek) ", interruptedBySeek" else ""})",
                     )
                     continue
                 }

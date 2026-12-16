@@ -173,13 +173,13 @@ class SiftParityAndClassifierTest {
 
         SiftPreferencesRepository.resetBufferAndNetworkDefaults()
         val reset = SiftPreferencesRepository.settings.value
-        assertFalse(reset.parallelConnectionsEnabled)
+        assertTrue(reset.parallelConnectionsEnabled)
         assertEquals(4, reset.parallelConnectionCount)
-        assertEquals(4096, reset.parallelChunkSizeKb)
+        assertEquals(16384, reset.parallelChunkSizeKb)
         assertTrue(reset.mpvCacheEnabled)
-        assertEquals(150, reset.mpvDemuxerMaxBytesMb)
-        assertEquals(50, reset.mpvDemuxerMaxBackBytesMb)
-        assertEquals(60, reset.mpvReadaheadSecs)
+        assertEquals(160, reset.mpvDemuxerMaxBytesMb)
+        assertEquals(80, reset.mpvDemuxerMaxBackBytesMb)
+        assertEquals(80, reset.mpvReadaheadSecs)
     }
 
     @Test

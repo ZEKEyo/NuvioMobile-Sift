@@ -40,12 +40,19 @@ internal fun DubtitleMeter(
     modifier: Modifier = Modifier,
 ) {
     val meter by DubtitleStatus.meter.collectAsStateWithLifecycle()
+    val autoDubActive by AutoDubtitle.isActiveFlow.collectAsStateWithLifecycle()
     var expired by remember { mutableStateOf(false) }
 
-    LaunchedEffect(meter?.done, meter?.text) {
+    LaunchedEffect(meter?.done, meter?.text, autoDubActive) {
         expired = false
-        if (meter?.done == true) {
+        if (autoDubActive) {
+            expired = true
+        } else if (meter?.done == true) {
             delay(RESULT_SHOWN_MS)
+            expired = true
+        } else if (meter != null) {
+            // Hard UI guard: never leave an active progress chip frozen on screen indefinitely.
+            delay(STALE_PROGRESS_TIMEOUT_MS)
             expired = true
         }
     }
@@ -58,7 +65,7 @@ internal fun DubtitleMeter(
     )
 
     AnimatedVisibility(
-        visible = current != null && !expired && !hidden,
+        visible = current != null && !expired && !hidden && !autoDubActive,
         enter = fadeIn(tween(250)),
         exit = fadeOut(tween(500)),
         modifier = modifier,
@@ -95,3 +102,4 @@ internal fun DubtitleMeter(
 }
 
 private const val RESULT_SHOWN_MS = 4_000L
+private const val STALE_PROGRESS_TIMEOUT_MS = 25_000L

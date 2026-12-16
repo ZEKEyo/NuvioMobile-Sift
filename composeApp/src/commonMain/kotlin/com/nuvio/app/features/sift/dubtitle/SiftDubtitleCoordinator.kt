@@ -55,10 +55,13 @@ internal class SiftDubtitleCoordinator(
     private var candidates: List<Candidate> = emptyList()
     private var totalAllSubtitlesCount: Int = 0
     private val parsedCandidates = HashMap<String, List<DubtitleScorer.Word>>()
+    private val parsedCuesByUrl = HashMap<String, List<CleanCue>>()
     private val bodyHashToUrl = HashMap<Int, String>()
     private val duplicateOfUrl = HashMap<String, String>()
     private val failedUrls = HashSet<String>()
     private var learnedFromMatchDone = false
+    private var bestRefUrlSeeded: String? = null
+    private var huntStartedMark: kotlin.time.TimeSource.Monotonic.ValueTimeMark? = null
 
     @Volatile
     var isEnglishAudio: Boolean = true
@@ -108,11 +111,14 @@ internal class SiftDubtitleCoordinator(
             heardList.clear()
             usefulCount = 0
             parsedCandidates.clear()
+            parsedCuesByUrl.clear()
             bodyHashToUrl.clear()
             duplicateOfUrl.clear()
             failedUrls.clear()
             lastScoredUseful = 0
             learnedFromMatchDone = false
+            bestRefUrlSeeded = null
+            huntStartedMark = null
         }
         done = false
         autoSwitched = false
@@ -193,6 +199,7 @@ internal class SiftDubtitleCoordinator(
         scoreJob?.cancel()
         scoreJob = null
         DubtitleStatus.hunting = false
+        DubtitleStatus.publishMeter(null)
     }
 
     fun updateCandidates(allSubtitles: List<Candidate>) {
@@ -314,8 +321,12 @@ internal class SiftDubtitleCoordinator(
     }
 
     private suspend fun runScoringPass() {
-        if (AutoDubtitle.active) return
+        if (AutoDubtitle.active) {
+            DubtitleStatus.publishMeter(null)
+            return
+        }
         val (snapshotCandidates, snapshotHeard, snapshotUseful, totalAll) = synchronized(lock) {
+            if (huntStartedMark == null) huntStartedMark = kotlin.time.TimeSource.Monotonic.markNow()
             Quad(candidates.toList(), heardList.toList(), usefulCount, totalAllSubtitlesCount)
         }
         val embeddedTracks = if (!sourceUrl.isNullOrBlank()) {
@@ -449,13 +460,13 @@ internal class SiftDubtitleCoordinator(
                                 return@withPermit emptyList()
                             }
                             val cues = CleanCue.parse(downloaded)
-                            if (cues.isNotEmpty()) {
-                                AutoDubtitle.setReferenceCues(cues)
-                            }
                             val parsed = DubtitleScorer.cuesToWords(cues)
                             synchronized(lock) {
                                 if (parsed.isNotEmpty()) {
                                     parsedCandidates[candidate.url] = parsed
+                                    if (parsedCuesByUrl.size < MAX_CACHED_CUE_TRACKS) {
+                                        parsedCuesByUrl[candidate.url] = cues
+                                    }
                                 } else {
                                     failedUrls.add(candidate.url)
                                 }
@@ -499,7 +510,22 @@ internal class SiftDubtitleCoordinator(
             }
         }
 
-        if (released) return
+        if (released || AutoDubtitle.active) {
+            if (AutoDubtitle.active) DubtitleStatus.publishMeter(null)
+            return
+        }
+        // Backfill any duplicate subtitle URLs whose canonical twin finished later in the wave,
+        // so checked count reaches 100% cleanly (never stuck at 101/102).
+        val dupSnapshot = synchronized(lock) { HashMap(duplicateOfUrl) }
+        if (dupSnapshot.isNotEmpty()) {
+            synchronized(scoresLock) {
+                for ((dupUrl, canonUrl) in dupSnapshot) {
+                    if (dupUrl !in scores) {
+                        scores[canonUrl]?.let { scores[dupUrl] = it }
+                    }
+                }
+            }
+        }
         val finalScores = synchronized(scoresLock) { HashMap(scores) }
         if (finalScores.isEmpty()) {
             val failed = synchronized(lock) { failedUrls.size }
@@ -537,6 +563,17 @@ internal class SiftDubtitleCoordinator(
             "scored ${finalScores.size}/$totalEnglish English subs (of $totalAll total, dups=$dupsCount, failed=$failCount, words=$snapshotUseful): best=${best.value.percent}% offset=${best.value.offsetMs}ms confident=$confident",
         )
 
+        // Only seed AutoDubtitle reference cues/SFX from a VERIFIED matching subtitle for THIS episode
+        // (>= 45% match), never from unscored or wrong-episode addon subtitles.
+        if (best.value.percent >= MIN_VERIFIED_REF_PERCENT && bestRefUrlSeeded != best.key) {
+            val bestCues = synchronized(lock) { parsedCuesByUrl[best.key] }
+                ?: embeddedTracks.firstOrNull { DubtitleStatus.EMBEDDED_PREFIX + it.subtitleId == best.key }?.cues
+            if (!bestCues.isNullOrEmpty()) {
+                bestRefUrlSeeded = best.key
+                AutoDubtitle.setReferenceCues(bestCues, replaceExisting = true)
+            }
+        }
+
         // Self-improve: whenever we hit a 90–100% dubtitle match, mine ASR corrections & benchmark!
         if (best.value.percent >= 90 && !learnedFromMatchDone) {
             val bestWords = synchronized(lock) { parsedCandidates[best.key] }
@@ -569,7 +606,10 @@ internal class SiftDubtitleCoordinator(
             onAutoSwitch(best.key, best.value)
         }
 
-        if (confident) {
+        val huntTimedOut = synchronized(lock) {
+            huntStartedMark?.elapsedNow()?.inWholeMilliseconds?.let { it >= MAX_HUNT_DURATION_MS } == true
+        }
+        if (confident || huntTimedOut) {
             done = true
             DubtitleStatus.hunting = false
             DubtitleMemory.remember(contentKey, finalScores)
@@ -625,6 +665,9 @@ internal class SiftDubtitleCoordinator(
         private const val WAVE_NEXT_SIZE = 16
         private const val MAX_CONCURRENT_DOWNLOADS = 6
         private const val CANDIDATE_DOWNLOAD_TIMEOUT_MS = 6_000L
+        private const val MAX_HUNT_DURATION_MS = 35_000L
+        private const val MAX_CACHED_CUE_TRACKS = 24
+        private const val MIN_VERIFIED_REF_PERCENT = 45
         private const val MIN_SWITCH_MARGIN = 15
         private const val FIRST_LOOK_WORDS = 12
 

@@ -166,7 +166,9 @@ internal object AutoDubtitle {
             val cleaned = raw.trim()
             if (cleaned.length < 3) continue
             val lower = cleaned.lowercase()
-            if (lower !in COMMON_TITLE_WORDS && lower !in COMMON_STOP_AND_SHORT) {
+            // Never let common English words (like "Aunt", "Kite", "Palm", "Wing", "Razor")
+            // enter the show glossary and hijack ordinary dialogue.
+            if (lower !in COMMON_TITLE_WORDS && lower !in COMMON_STOP_AND_SHORT && !SiftSentenceRefiner.isCommonEnglishWord(lower)) {
                 map[lower] = cleaned
             }
         }
@@ -297,7 +299,7 @@ internal object AutoDubtitle {
      * Automatically upgrades when a fuller dialogue track arrives (e.g. a 350-cue dialogue track
      * replacing an earlier 12-cue partial track) while merging signs/SFX from all tracks.
      */
-    fun setReferenceCues(cues: List<CleanCue>) {
+    fun setReferenceCues(cues: List<CleanCue>, replaceExisting: Boolean = false) {
         if (cues.isEmpty()) return
         val midSentenceCounts = HashMap<String, Int>()
         val capitalizedForm = HashMap<String, String>()
@@ -388,20 +390,17 @@ internal object AutoDubtitle {
                     val isAllCaps = cleaned.length > 2 && cleaned.all { !it.isLetter() || it.isUpperCase() }
                     if (firstIsUpper && !isAllCaps && lower !in COMMON_TITLE_WORDS) {
                         addedCap = true
-                        if (!sentenceStart) {
+                        if (!sentenceStart && !SiftSentenceRefiner.isCommonEnglishWord(lower)) {
                             midSentenceCounts[lower] = (midSentenceCounts[lower] ?: 0) + 1
                             capitalizedForm[lower] = cleaned
                             cueProper.add(cleaned)
-                            if (prevCapWord != null && (prevCapMidSentence || cleaned.length >= 3)) {
-                                val phrase = "$prevCapWord $cleaned"
-                                val key = phrase.lowercase()
-                                val parts = listOf(prevCapWord.lowercase(), lower)
-                                multiWordMap[key] = parts to phrase
-                                cueMultiWord.add(phrase)
-                            }
-                        } else if (cleaned.length >= 3 && lower !in COMMON_SENTENCE_STARTERS) {
-                            if (lower !in capitalizedForm) capitalizedForm[lower] = cleaned
-                            cueProper.add(cleaned)
+                        }
+                        if (!sentenceStart && prevCapWord != null && (prevCapMidSentence || cleaned.length >= 3)) {
+                            val phrase = "$prevCapWord $cleaned"
+                            val key = phrase.lowercase()
+                            val parts = listOf(prevCapWord.lowercase(), lower)
+                            multiWordMap[key] = parts to phrase
+                            cueMultiWord.add(phrase)
                         }
                         prevCapWord = cleaned
                         prevCapMidSentence = !sentenceStart
@@ -444,7 +443,12 @@ internal object AutoDubtitle {
 
         synchronized(refLock) {
             var changed = false
-            // Always merge newly discovered signs/SFX/song overlays (e.g., from a dedicated Signs track).
+            if (replaceExisting) {
+                overlayCuesByBucket.clear()
+                overlayCuesSorted = emptyList()
+                changed = true
+            }
+            // Merge newly discovered signs/SFX/song overlays (e.g., from a verified episode track).
             for (ov in parsedOverlays) {
                 val bucket = ov.startUs / 400_000L
                 if (bucket !in overlayCuesByBucket) {
@@ -455,8 +459,8 @@ internal object AutoDubtitle {
             if (changed) {
                 overlayCuesSorted = overlayCuesByBucket.values.sortedBy { it.startUs }
             }
-            // Upgrade dialogue reference if this track is meaningfully richer than what we currently hold.
-            if (parsedRefs.isNotEmpty() && parsedRefs.size > referenceCues.size) {
+            // Upgrade dialogue reference if explicitly replacing with a verified match OR richer track.
+            if (parsedRefs.isNotEmpty() && (replaceExisting || parsedRefs.size > referenceCues.size)) {
                 referenceCues = parsedRefs.sortedBy { it.startUs }
                 globalProperNouns = globals
                 globalProperList = globals.values.toList()
@@ -913,6 +917,7 @@ internal object AutoDubtitle {
             val adjEnd = endUs - estimatedRefOffsetUs
             val localNames = LinkedHashSet<String>()
             val localMulti = ArrayList<Pair<List<String>, String>>()
+            val nearbyRefWords = HashSet<String>()
             var bestPunct: String? = null
             var bestPunctOverlap = -1
             var bestSnapRef: RefCue? = null
@@ -930,6 +935,7 @@ internal object AutoDubtitle {
                 }
 
                 if (ref.endUs >= adjStart - PUNCT_WINDOW_US && ref.startUs <= adjEnd + PUNCT_WINDOW_US) {
+                    nearbyRefWords.addAll(ref.lowerWords)
                     val overlap = spokenLower.count { it in ref.lowerWords }
                     if (ref.endingPunct != null && overlap > bestPunctOverlap) {
                         bestPunctOverlap = overlap
@@ -969,12 +975,14 @@ internal object AutoDubtitle {
             val combinedGlobalMap = if (showGlossaryNouns.isEmpty()) globalProperNouns else globalProperNouns + showGlossaryNouns
             val combinedGlobalList = if (showGlossaryList.isEmpty()) globalProperList else (globalProperList + showGlossaryList).distinct()
             RefContext(
-                localProper = (localNames + showGlossaryList).distinct(),
+                localProper = localNames.toList(),
+                showProper = showGlossaryList,
                 localMultiWord = localMulti,
                 globalMap = combinedGlobalMap,
                 globalList = combinedGlobalList,
                 globalMultiWord = globalMultiWordNames,
                 learnedMap = learnedCorrections,
+                nearbyRefWords = nearbyRefWords,
                 matchedPunct = bestPunct,
                 snapRef = bestSnapRef,
                 twoSpeaker = bestTwoSpeaker,
@@ -1059,11 +1067,12 @@ internal object AutoDubtitle {
                     if (
                         merged.length >= 5 &&
                         lower !in COMMON_STOP_AND_SHORT &&
-                        nextLower !in COMMON_STOP_AND_SHORT
+                        nextLower !in COMMON_STOP_AND_SHORT &&
+                        (!SiftSentenceRefiner.isCommonEnglishWord(lower) || !SiftSentenceRefiner.isCommonEnglishWord(nextLower))
                     ) {
                         val mergedProper = findClosestProperNoun(
                             lower = merged,
-                            candidates = refCtx.localProper,
+                            candidates = if (refCtx.localProper.isNotEmpty()) refCtx.localProper + refCtx.showProper else refCtx.showProper,
                             allowShort = false,
                             allowPhonetic = true,
                         )
@@ -1086,22 +1095,50 @@ internal object AutoDubtitle {
                 lower
             }
 
-            // 3) Single-word proper noun restoration (exact local -> exact global -> fuzzy/phonetic).
-            val exactLocal = refCtx.localProper.firstOrNull { it.equals(lower, ignoreCase = true) }
-            val exactGlobal = refCtx.globalMap[lower]
+            // 3) Single-word proper noun restoration:
+            //    - Exact matches apply to true proper nouns (never common English words).
+            //    - Fuzzy/phonetic matches ONLY fire on NON-common words so Parakeet's accurate
+            //      ordinary English ("got", "going", "amount", "matter", "slowly", "year") is
+            //      NEVER overwritten by character names ("Gon", "Ging", "Aunt", "Master", "Silva").
+            val isCommon = SiftSentenceRefiner.isCommonEnglishWord(lower)
+            val exactLocal = if (!isCommon) refCtx.localProper.firstOrNull { it.equals(lower, ignoreCase = true) } else null
+            val exactGlobal = if (!isCommon) refCtx.globalMap[lower] else null
+            val prevLowerWord = tokens.lastOrNull()?.trimEnd(',', '.', '?', '!', '…')?.lowercase()
+            val localHomophone = if (isCommon && refCtx.localProper.isNotEmpty() && prevLowerWord in NAME_CONTEXT_PRECEDERS) {
+                refCtx.localProper.firstOrNull { cand ->
+                    val cl = cand.lowercase()
+                    cl.length >= 3 && (lower == cl + "e" || cl == lower + "e")
+                }
+            } else {
+                null
+            }
             if (exactLocal != null) {
                 token = exactLocal
+            } else if (localHomophone != null) {
+                token = localHomophone
             } else if (exactGlobal != null) {
                 token = exactGlobal
-            } else if (lower.length >= 3 && lower !in COMMON_STOP_AND_SHORT) {
-                val fuzzyLocal = findClosestProperNoun(lower, refCtx.localProper, allowShort = true, allowPhonetic = true)
-                val fuzzyGlobal = if (fuzzyLocal == null && lower.length >= 5) {
-                    findClosestProperNoun(lower, refCtx.globalList, allowShort = false, allowPhonetic = false)
+            } else if (!isCommon && lower.length >= 4 && lower !in COMMON_STOP_AND_SHORT) {
+                val fuzzyLocal = findClosestProperNoun(lower, refCtx.localProper, allowShort = false, allowPhonetic = true)
+                val fuzzyShow = if (fuzzyLocal == null) {
+                    findClosestProperNoun(
+                        lower = lower,
+                        candidates = refCtx.showProper.filter { it.length >= 5 },
+                        allowShort = false,
+                        allowPhonetic = true,
+                    )
+                } else {
+                    null
+                }
+                val fuzzyGlobal = if (fuzzyLocal == null && fuzzyShow == null && lower.length >= 5) {
+                    findClosestProperNoun(lower, refCtx.globalList.filter { it.length >= 5 }, allowShort = false, allowPhonetic = false)
                 } else {
                     null
                 }
                 if (fuzzyLocal != null) {
                     token = fuzzyLocal
+                } else if (fuzzyShow != null) {
+                    token = fuzzyShow
                 } else if (fuzzyGlobal != null) {
                     token = fuzzyGlobal
                 }
@@ -1162,6 +1199,18 @@ internal object AutoDubtitle {
         }
 
         var joined = punctuated.joinToString(" ")
+        val allowedProperLower = HashSet<String>(refCtx.globalMap.size + refCtx.localProper.size).apply {
+            addAll(refCtx.globalMap.keys)
+            refCtx.localProper.forEach { add(it.lowercase()) }
+            for ((parts, phrase) in allMultiWord) {
+                if (joined.contains(phrase)) addAll(parts)
+            }
+        }
+        joined = SiftSentenceRefiner.refine(
+            sentence = joined,
+            allowedProperNounsLower = allowedProperLower,
+            nearbyRefWords = refCtx.nearbyRefWords,
+        )
         if (censor != null) joined = censor(joined)
 
         // Ending punctuation: aligned reference cue -> tag question -> question starter -> period.
@@ -1342,9 +1391,12 @@ internal object AutoDubtitle {
                     }
                 }
             }
-            if (best == null && allowPhonetic && lowerSkeleton.length >= 3 && candLower.length >= 4) {
+            if (best == null && allowPhonetic && lowerSkeleton.length >= 2 && candLower.length >= 5) {
                 val candSkel = phoneticSkeleton(candLower)
-                if (candSkel.length >= 3 && candSkel == lowerSkeleton && abs(candLower.length - lower.length) <= 3) {
+                val strongPrefix = lower.length >= 4 && candLower.startsWith(lower.take(2))
+                val skelMatch = (lowerSkeleton.length >= 3 && candSkel == lowerSkeleton && abs(candLower.length - lower.length) <= 3) ||
+                    (lowerSkeleton.length == 2 && candSkel == lowerSkeleton && strongPrefix && abs(candLower.length - lower.length) <= 2)
+                if (skelMatch) {
                     best = cand
                     bestDist = maxDist
                 }
@@ -1379,11 +1431,13 @@ internal object AutoDubtitle {
 
     private data class RefContext(
         val localProper: List<String>,
+        val showProper: List<String>,
         val localMultiWord: List<Pair<List<String>, String>>,
         val globalMap: Map<String, String>,
         val globalList: List<String>,
         val globalMultiWord: List<Pair<List<String>, String>>,
         val learnedMap: Map<String, String>,
+        val nearbyRefWords: Set<String>,
         val matchedPunct: String?,
         val snapRef: RefCue?,
         val twoSpeaker: Boolean,
@@ -1412,6 +1466,10 @@ internal object AutoDubtitle {
 
     private val NO_COMMA_BEFORE_BREAK = setOf(
         "the", "a", "an", "to", "of", "in", "on", "at", "for", "with", "my", "your", "his", "her", "our", "their",
+    )
+
+    private val NAME_CONTEXT_PRECEDERS = setOf(
+        "for", "with", "hey", "hi", "yo", "mr", "mrs", "ms", "dr", "lord", "master", "captain", "sensei", "and", "ask", "tell", "find", "save", "help", "stop", "call",
     )
 
     private val CONTRACTIONS = mapOf(

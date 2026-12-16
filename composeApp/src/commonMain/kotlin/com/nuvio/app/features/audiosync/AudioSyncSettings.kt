@@ -21,8 +21,8 @@ internal enum class AudioSamplingMode {
  * platform, so Nuvio's own player settings are left untouched.
  */
 internal object AudioSyncSettings {
-    // Declared first: object properties initialize in order.
-    private val DEFAULT_SAMPLING_MODE = AudioSamplingMode.LOW
+    // High by default in Nuvio Sift for fastest subtitle-to-audio sync and dubtitle coverage.
+    private val DEFAULT_SAMPLING_MODE = AudioSamplingMode.HIGH
 
     // On by default in Nuvio Sift so subtitles automatically sync to the playing audio.
     private val _fallbackEnabled = MutableStateFlow(true)

@@ -65,6 +65,9 @@ internal fun NuvioSiftSettingsPage(isTablet: Boolean) {
                     onClick = {
                         SiftPreferencesRepository.applyRecommendedSettings()
                         com.nuvio.app.features.audiosync.AudioSyncSettings.setFallbackEnabled(true)
+                        com.nuvio.app.features.audiosync.AudioSyncSettings.setSamplingMode(
+                            com.nuvio.app.features.audiosync.AudioSamplingMode.HIGH,
+                        )
                         NuvioToastController.show("Recommended Nuvio Sift settings applied")
                     },
                 )
