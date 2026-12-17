@@ -444,8 +444,36 @@ class AutoDubtitleTest {
                 "Completely unrelated fabricated sentence about space rockets and bananas.",
             ),
         )
-        // Two-speaker cues must be skipped so dash layout is never flattened.
+        // Two-speaker cues and already-clean normal English lines must be skipped.
         assertTrue(!validator.shouldProofread("- Wait. - What?"))
+        assertTrue(!validator.shouldProofread("Now he's apologizing to a turtle.", listOf("Naruto", "Sensei", "Lee")))
+        assertTrue(!validator.shouldProofread("Did something happen to you?", listOf("Shinichi", "Izumi", "Migi", "Kana")))
+        // Garbled unknown word ("Shamiti!") triggers proofreading!
+        assertTrue(validator.shouldProofread("Shamiti!", listOf("Shinichi", "Izumi", "Migi", "Kana")))
+
+        // Real Naruto Ep 22 & Parasyte Ep 13 hallucinated insertions / character swaps MUST ALL BE REJECTED!
+        val narutoCtx = setOf("Naruto", "Sasuke", "Lee", "Kakashi", "Hatake", "Sensei", "Genin", "Chunin")
+        val parasyteCtx = setOf("Shinichi", "Izumi", "Migi", "Kana")
+        assertNull(validator.validateProposal("Now he's apologizing to a turtle.", "Now he's apologizing to a turtle, Sensei.", narutoCtx))
+        assertNull(validator.validateProposal("Well, excuse me for not noticing his greatness.", "Well, excuse me for not noticing his greatness. Lee", narutoCtx))
+        assertNull(validator.validateProposal("Now for your punishment.", "Now for your punishment, Sensei!", narutoCtx))
+        assertNull(validator.validateProposal("Uh all the Sensei.", "Uh all the Sensei-sensei.", narutoCtx))
+        assertNull(validator.validateProposal("Do I know Kakashi?", "Do I know Hatake Kakashi?", narutoCtx))
+        assertNull(validator.validateProposal("Forgive me, sir.", "Forgive me, Sensei.", narutoCtx))
+        assertNull(validator.validateProposal("How are you doing, everybody?", "How are you doing, everyone?", narutoCtx))
+        assertNull(validator.validateProposal("For her, I need to try to...", "For her, I need to try to Izumi-kun...", parasyteCtx))
+        assertNull(validator.validateProposal("But I want to be able to mourn Kana's death.", "But I want to be able to mourn Migi's death.", parasyteCtx))
+        assertNull(validator.validateProposal("It would be too late to catch him now anyway.", "It would be too late to catch Izumi now anyway.", parasyteCtx))
+        assertNull(validator.validateProposal("Did something happen to you?", "Did something happen to you, Izumi-kun?", parasyteCtx))
+
+        // Genuine ASR repairs MUST PASS!
+        assertEquals("Dancing Leaf Shadow.", validator.validateProposal("Dancing leaf shadow.", "Dancing Leaf Shadow.", narutoCtx))
+        assertEquals(
+            "A ninja's actions always speak louder than words.",
+            validator.validateProposal("A Ninjas actions always speak louder than words.", "A ninja's actions always speak louder than words.", narutoCtx),
+        )
+        assertEquals("Shinichi!", validator.validateProposal("Shamiti!", "Shinichi!", parasyteCtx))
+        assertEquals("Sasuke.", validator.validateProposal("Sasuke.", "Sasuke", narutoCtx))
 
         // Atomic epoch check: stale epoch is rejected, current epoch with matching original succeeds.
         AutoDubtitle.clearTranscript()
@@ -480,5 +508,108 @@ class AutoDubtitleTest {
         )
         AutoDubtitle.update(words, playheadUs = 60_300_000L, coveredUntilUs = 70_000_000L)
         assertEquals("What about the Chunin exams?", AutoDubtitle.line.value)
+    }
+
+    @Test
+    fun realNarutoAndParasyteTranscriptEdgeCasesAreFixedDeterministically() {
+        AutoDubtitle.clearTranscript()
+        AutoDubtitle.clearReference()
+        AutoDubtitle.active = true
+        AutoDubtitle.setShowGlossary(listOf("Shinichi", "Izumi", "Migi", "Kana", "Lee", "Kakashi"))
+
+        // Coarse phonetic cast matching: "Shamiti!" -> "Shinichi!" automatically without any LLM.
+        val shamiti = AutoDubtitle.formatCue(
+            words = listOf(HeardWord(10_000_000L, 10_600_000L, "Shamiti!")),
+            startUs = 10_000_000L,
+            endUs = 10_600_000L,
+        )
+        assertEquals("Shinichi!", shamiti)
+
+        val refiner = com.nuvio.app.features.sift.dubtitle.SiftSentenceRefiner
+        // Missing -ness derivational cap strip ("Sadness" -> "sadness") & case-insensitive "Super Bowl haircut".
+        assertEquals("Don't want to forget what sadness feels like.", refiner.refine("Don't want to forget what Sadness feels like."))
+        assertEquals(
+            "Same super bowl haircut and even bushier eyebrows.",
+            refiner.refine("Same Super Bowl haircut and even pushier eyebrows."),
+        )
+        assertEquals("Guy Sensei!", refiner.refine("Guys sense!", episodeJargon = setOf("sensei")))
+        assertEquals("Hi, Lee!", refiner.refine("Highly!", allowedProperNounsLower = setOf("lee")))
+        assertEquals("That's where Lee gets it from.", refiner.refine("That that's where Lee gets it from."))
+        assertEquals("If that man turns out to be a police officer or someone", refiner.refine("If that man turns out to be a police officer, officer or someone"))
+        assertEquals("What are you doing, brat!", refiner.refine("What you're doing, brat!"))
+
+        // Contextual recent-cue echo repair ("lab rats" -> "Lap rats." becomes "Lab rats.")
+        val echoWords = listOf(
+            HeardWord(20_000_000L, 20_300_000L, "We'll"),
+            HeardWord(20_350_000L, 20_550_000L, "be"),
+            HeardWord(20_600_000L, 20_850_000L, "made"),
+            HeardWord(20_900_000L, 21_100_000L, "into"),
+            HeardWord(21_150_000L, 21_400_000L, "lab"),
+            HeardWord(21_450_000L, 21_800_000L, "rats."),
+            HeardWord(22_600_000L, 22_900_000L, "Lap"),
+            HeardWord(22_950_000L, 23_350_000L, "rats."),
+        )
+        AutoDubtitle.update(echoWords, playheadUs = 22_700_000L, coveredUntilUs = 30_000_000L)
+        assertEquals("Lab rats.", AutoDubtitle.line.value)
+
+        // 2-word chunk-overlap phrase stutter ("the body the body mass") collapses cleanly.
+        val stutterWords = listOf(
+            HeardWord(30_000_000L, 30_200_000L, "I"),
+            HeardWord(30_250_000L, 30_450_000L, "need"),
+            HeardWord(30_500_000L, 30_700_000L, "the"),
+            HeardWord(30_750_000L, 31_000_000L, "body"),
+            HeardWord(31_050_000L, 31_250_000L, "the"),
+            HeardWord(31_300_000L, 31_550_000L, "body"),
+            HeardWord(31_600_000L, 31_950_000L, "mass."),
+        )
+        AutoDubtitle.update(stutterWords, playheadUs = 30_300_000L, coveredUntilUs = 40_000_000L)
+        assertEquals("I need the body mass.", AutoDubtitle.line.value)
+
+        // SpeechSegmenter.flushOrDeferUnfinished discards mid-sentence chunk-edge speech and returns startFrame.
+        var emitted = 0
+        val seg = com.nuvio.app.features.audiosync.asr.SpeechSegmenter(
+            speechThreshold = 0.36f,
+            onsetThreshold = 0.55f,
+            prerollFrames = 2,
+            tailFrames = 2,
+            hangoverFrames = 8,
+            minSpeechFrames = 2,
+        ) { _, _ -> emitted++ }
+        val frameSamples = FloatArray(com.nuvio.app.features.audiosync.SileroVad.CHUNK_SAMPLES)
+        seg.onChunk(100, frameSamples, 0.9f)
+        seg.onChunk(101, frameSamples, 0.9f)
+        seg.onChunk(102, frameSamples, 0.9f)
+        val deferredFrame = seg.flushOrDeferUnfinished()
+        assertEquals(100, deferredFrame)
+        assertEquals(0, emitted)
+
+        // Selecting Auto-generated dubtitle (AI) MUST stay pinned to English ("en") and selected,
+        // never falling back to a built-in Unknown track or Off/unselected!
+        val unknownBuiltIn = com.nuvio.app.features.player.SubtitleTrack(
+            index = 0,
+            id = "sub-0",
+            label = "Track 1",
+            language = "und",
+            isSelected = true,
+        )
+        val langKey = com.nuvio.app.features.player.selectedSubtitleLanguageKey(
+            subtitleTracks = listOf(unknownBuiltIn),
+            selectedSubtitleIndex = -1,
+            selectedAddonSubtitle = AutoDubtitle.ADDON_SUBTITLE,
+        )
+        val optId = com.nuvio.app.features.player.selectedSubtitleOptionId(
+            subtitleTracks = listOf(unknownBuiltIn),
+            selectedSubtitleIndex = -1,
+            selectedAddonSubtitle = AutoDubtitle.ADDON_SUBTITLE,
+        )
+        assertEquals("en", langKey)
+        assertTrue(optId != null && optId.contains(AutoDubtitle.URL))
+
+        // Parakeet TDT per-stream BPE hotword encoder splits anime names cleanly into valid subwords.
+        val sampleVocab = setOf("\u2581J", "ir", "a", "i", "y", "\u2581T", "s", "un", "ade", "\u2581R", "in", "ne", "gan")
+        val encoder = com.nuvio.app.features.audiosync.asr.AsrHotwordEncoder(sampleVocab)
+        assertEquals("\u2581J ir a i y a", encoder.encodePhrase("Jiraiya"))
+        assertEquals("\u2581T s un ade/\u2581R in ne gan", encoder.encode(listOf("Tsunade", "Rinnegan")))
+        assertTrue("Shinichi" in AutoDubtitle.currentAsrHotwords())
     }
 }

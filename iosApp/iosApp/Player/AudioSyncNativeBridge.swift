@@ -720,10 +720,13 @@ private final class AudioSyncResampler {
 final class AudioSyncSherpaRecognizer: NSObject, AudioSyncNativeRecognizer {
     private let lock = NSLock()
     private var recognizer: OpaquePointer?
+    private let supportsHotwords: Bool
 
     init?(encoder: String, decoder: String, joiner: String, tokens: String, threads: Int32, provider: String, modelType: String) {
         let resolvedType = modelType.isEmpty ? "transducer" : modelType
-        let strings = [encoder, decoder, joiner, tokens, provider, resolvedType, "greedy_search"].map { strdup($0) }
+        let useBeamSearch = resolvedType == "nemo_transducer"
+        let decodingMethod = useBeamSearch ? "modified_beam_search" : "greedy_search"
+        let strings = [encoder, decoder, joiner, tokens, provider, resolvedType, decodingMethod].map { strdup($0) }
         defer { strings.forEach { free($0) } }
         var config = SherpaOnnxOfflineRecognizerConfig()
         config.feat_config.sample_rate = audioSyncSampleRate
@@ -737,16 +740,33 @@ final class AudioSyncSherpaRecognizer: NSObject, AudioSyncNativeRecognizer {
         config.model_config.model_type = UnsafePointer(strings[5])
         config.decoding_method = UnsafePointer(strings[6])
         config.max_active_paths = 4
+        if useBeamSearch {
+            config.hotwords_score = 1.25
+        }
         guard let created = SherpaOnnxCreateOfflineRecognizer(&config) else { return nil }
         recognizer = created
+        supportsHotwords = useBeamSearch
         super.init()
     }
 
     func transcribe(samples: Data, frames: Int32) -> AudioSyncNativeTranscript {
+        transcribeWithHotwords(samples: samples, frames: frames, hotwords: "")
+    }
+
+    func transcribeWithHotwords(samples: Data, frames: Int32, hotwords: String) -> AudioSyncNativeTranscript {
         lock.lock()
         defer { lock.unlock() }
         let empty = AudioSyncNativeTranscript(tokens: [], timestamps: [])
-        guard let recognizer, frames > 0, let stream = SherpaOnnxCreateOfflineStream(recognizer) else { return empty }
+        guard let recognizer, frames > 0 else { return empty }
+        let stream: OpaquePointer?
+        if supportsHotwords && !hotwords.isEmpty {
+            stream = hotwords.withCString { cStr in
+                SherpaOnnxCreateOfflineStreamWithHotwords(recognizer, cStr)
+            } ?? SherpaOnnxCreateOfflineStream(recognizer)
+        } else {
+            stream = SherpaOnnxCreateOfflineStream(recognizer)
+        }
+        guard let stream else { return empty }
         defer { SherpaOnnxDestroyOfflineStream(stream) }
         samples.withUnsafeBytes { raw in
             guard let base = raw.baseAddress?.assumingMemoryBound(to: Float.self) else { return }

@@ -19,6 +19,9 @@ import kotlin.math.roundToInt
 /** Speech recogniser returning (seconds from segment start, word) pairs. */
 fun interface SpeechToText {
     fun transcribe(samples: FloatArray): List<Pair<Double, String>>
+
+    fun transcribe(samples: FloatArray, hotwords: Collection<String>): List<Pair<Double, String>> =
+        transcribe(samples)
 }
 
 /** A same-language (English) subtitle the heard words can be matched against. */

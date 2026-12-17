@@ -736,25 +736,31 @@ private fun PlayerScreenRuntime.RenderPlayerModals(displayedPositionMs: Long) {
             }
         },
         onAddonSubtitleSelected = { addon ->
-            isUserExplicitSubtitleSelection = true
-            selectedAddonSubtitleId = addon.selectionKey
-            selectedSubtitleIndex = -1
-            useCustomSubtitles = true
-            preferredSubtitleSelectionApplied = true
             if (addon.url == com.nuvio.app.features.sift.dubtitle.AutoDubtitle.URL) {
                 if (!com.nuvio.app.features.sift.isSiftSpeechModelReady()) {
                     com.nuvio.app.core.ui.NuvioToastController.show("Download the English speech model in Settings → Nuvio Sift first")
                 } else {
-                    playerController?.clearExternalSubtitleAndSelect(-1)
+                    isUserExplicitSubtitleSelection = true
+                    selectedAddonSubtitleId = addon.selectionKey
+                    selectedSubtitleIndex = -1
+                    useCustomSubtitles = true
+                    preferredSubtitleSelectionApplied = true
                     com.nuvio.app.features.sift.dubtitle.AutoDubtitle.active = true
+                    playerController?.clearExternalSubtitleAndSelect(-1)
                     com.nuvio.app.core.ui.NuvioToastController.show("Auto-generated dubtitle active (AI look-ahead)")
+                    if (hasBurnedInServerSubtitle) clearServerSubtitleTrack()
                 }
             } else {
+                isUserExplicitSubtitleSelection = true
+                selectedAddonSubtitleId = addon.selectionKey
+                selectedSubtitleIndex = -1
+                useCustomSubtitles = true
+                preferredSubtitleSelectionApplied = true
                 com.nuvio.app.features.sift.dubtitle.AutoDubtitle.active = false
                 persistAddonSubtitlePreference(addon)
                 attachSelectedAddonSubtitleWithAutoSync(addon.url) // AutoSync hook
+                if (hasBurnedInServerSubtitle) clearServerSubtitleTrack()
             }
-            if (hasBurnedInServerSubtitle) clearServerSubtitleTrack()
         },
         onSubtitleStyleChanged = { style ->
             if (isAssSubtitleStyleActive) {

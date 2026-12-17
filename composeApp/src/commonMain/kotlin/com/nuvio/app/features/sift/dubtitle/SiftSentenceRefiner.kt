@@ -58,6 +58,24 @@ internal object SiftSentenceRefiner {
             if (stem in COMMON_WORDS || (stem + "e") in COMMON_WORDS) return true
             if (w.endsWith("ily") && (w.dropLast(3) + "y") in COMMON_WORDS) return true
         }
+        if (w.length >= 6 && w.endsWith("ness")) {
+            val stem = w.dropLast(4)
+            if (stem in COMMON_WORDS || (stem + "e") in COMMON_WORDS) return true
+            if (w.endsWith("iness") && (w.dropLast(5) + "y") in COMMON_WORDS) return true
+        }
+        if (w.length >= 6 && w.endsWith("ment")) {
+            val stem = w.dropLast(4)
+            if (stem in COMMON_WORDS || (stem + "e") in COMMON_WORDS) return true
+        }
+        if (w.length >= 6 && (w.endsWith("ful") || w.endsWith("est"))) {
+            val stem = w.dropLast(3)
+            if (stem in COMMON_WORDS || (stem + "e") in COMMON_WORDS) return true
+            if (w.endsWith("iest") && (w.dropLast(4) + "y") in COMMON_WORDS) return true
+        }
+        if (w.length >= 7 && (w.endsWith("less") || w.endsWith("able") || w.endsWith("ible"))) {
+            val stem = w.dropLast(4)
+            if (stem in COMMON_WORDS || (stem + "e") in COMMON_WORDS) return true
+        }
         return false
     }
 
@@ -70,6 +88,7 @@ internal object SiftSentenceRefiner {
         allowedProperNounsLower: Set<String> = emptySet(),
         nearbyRefWords: Set<String> = emptySet(),
         episodeJargon: Set<String> = emptySet(),
+        recentCueWords: List<String> = emptyList(),
     ): String {
         if (sentence.isBlank()) return sentence
         var out = sentence
@@ -95,6 +114,14 @@ internal object SiftSentenceRefiner {
         }
         out = PUSHIER_EYEBROWS_REGEX.replace(out) { m ->
             preserveLeadCase(m.value, if (m.value.endsWith("s", ignoreCase = true)) "bushier eyebrows" else "bushier eyebrow")
+        }
+        out = WHAT_YOURE_DOING_REGEX.replace(out) { m ->
+            preserveLeadCase(m.value, "what are you doing")
+        }
+        if ("lee" in allowedProperNounsLower || "lee" in nearbyRefWords) {
+            out = HIGHLY_LEE_REGEX.replace(out) { m ->
+                "Hi, Lee${m.groupValues[1]}"
+            }
         }
         out = AUNT_OF_REGEX.replace(out) { m ->
             val adj = m.groupValues[1]
@@ -136,11 +163,22 @@ internal object SiftSentenceRefiner {
         }
 
         // Collapse accidental unpunctuated stutter duplicates ("rule rule", "the the"),
-        // preserving comma-separated natural speech ("Now, now", "There, there", "Sasuke, Sasuke").
+        // contraction stutters ("That that's" -> "That's"), and lowercase 5+ letter noun/verb
+        // comma stutters ("officer, officer"), while preserving natural speech ("Now, now",
+        // "There, there", "Well, well, well", "Sasuke, Sasuke").
+        out = CONTRACTION_STUTTER_REGEX.replace(out) { m ->
+            val base = m.groupValues[1]
+            val suffix = m.groupValues[2]
+            preserveLeadCase(m.value, "${base.lowercase()}'${suffix.lowercase()}")
+        }
         out = DUPLICATE_WORD_REGEX.replace(out) { m ->
             val word = m.groupValues[1]
             val lower = word.lowercase()
             if (lower in ALLOWED_DUPLICATE_WORDS || lower in allowedProperNounsLower) m.value else word
+        }
+        out = COMMA_NOUN_STUTTER_REGEX.replace(out) { m ->
+            val word = m.groupValues[1]
+            if (word in ALLOWED_DUPLICATE_WORDS || word in allowedProperNounsLower) m.value else word
         }
 
         // 2) Syntactic grammar self-check: "You're never <baseVerb>" -> "You'll never <baseVerb>"
@@ -241,6 +279,38 @@ internal object SiftSentenceRefiner {
             val endsSentence = tok.endsWith('.') && tok.trimEnd('.').lowercase() !in HONORIFICS
             afterSentenceEnd = endsSentence || tok.endsWith('?') || tok.endsWith('!') || tok.endsWith('…') || tok == "-"
         }
+        // 4) Contextual recent-cue echo repair (e.g. previous line said "lab rats", next line heard "Lap rats.").
+        if (recentCueWords.size >= 2 && fixed.size >= 2) {
+            for (idx in 0 until fixed.size - 1) {
+                val t0 = fixed[idx]
+                val t1 = fixed[idx + 1]
+                val lead0 = t0.takeWhile { !it.isLetterOrDigit() }
+                val trail0 = t0.takeLastWhile { !it.isLetterOrDigit() }
+                val core0 = if (lead0.length + trail0.length < t0.length) t0.substring(lead0.length, t0.length - trail0.length) else ""
+                val core1Lower = t1.trim { !it.isLetterOrDigit() && it != '\'' }.lowercase()
+                val core0Lower = core0.lowercase()
+                if (core0Lower.length < 3 || core1Lower.length < 3 || core0Lower in allowedProperNounsLower) continue
+                for (r in 0 until recentCueWords.size - 1) {
+                    if (recentCueWords[r + 1] == core1Lower) {
+                        val target = recentCueWords[r]
+                        if (
+                            target.length >= 3 &&
+                            target != core0Lower &&
+                            target[0] == core0Lower[0] &&
+                            editDistance(core0Lower, target, 2) == 1
+                        ) {
+                            val replacement = if (core0[0].isUpperCase()) {
+                                target.replaceFirstChar { it.uppercaseChar() }
+                            } else {
+                                target
+                            }
+                            fixed[idx] = lead0 + replacement + trail0
+                            break
+                        }
+                    }
+                }
+            }
+        }
         return fixed.joinToString(" ")
     }
 
@@ -306,16 +376,20 @@ internal object SiftSentenceRefiner {
     private val ENTIRE_YEAH_REGEX = Regex("\\ban entire yeah\\b", RegexOption.IGNORE_CASE)
     private val PRETTY_CLICK_REGEX = Regex("\\bpretty click about\\b", RegexOption.IGNORE_CASE)
     private val GOOD_AYE_REGEX = Regex("\\bgood aye\\b", RegexOption.IGNORE_CASE)
-    private val SUPER_BOWL_HAIRCUT_REGEX = Regex("\\bsuper Bowl haircut\\b")
+    private val SUPER_BOWL_HAIRCUT_REGEX = Regex("\\bsuper bowl haircut\\b", RegexOption.IGNORE_CASE)
     private val PUSHIER_EYEBROWS_REGEX = Regex("\\bpushier eyebrows?\\b", RegexOption.IGNORE_CASE)
+    private val WHAT_YOURE_DOING_REGEX = Regex("\\bwhat you're doing\\b", RegexOption.IGNORE_CASE)
+    private val HIGHLY_LEE_REGEX = Regex("^highly([!?.…]*)$", RegexOption.IGNORE_CASE)
     private val GAISENSEI_REGEX = Regex("\\bgaisensei\\b", RegexOption.IGNORE_CASE)
-    private val GUYS_AND_SAFE_REGEX = Regex("\\bguys? and safe\\b", RegexOption.IGNORE_CASE)
+    private val GUYS_AND_SAFE_REGEX = Regex("\\bguys? (?:and safe|sense)\\b", RegexOption.IGNORE_CASE)
     private val ISENSE_REGEX = Regex("\\bisense\\b", RegexOption.IGNORE_CASE)
     private val SINCE_I_END_REGEX = Regex("\\b(sir,\\s*|sorry,\\s*|forgive me,\\s*|excuse me,\\s*|hey,\\s*|uh\\s+|oh,?\\s+|all the\\s+)since (?:i|it'?s)(?=[.?!,\\s]*$)", RegexOption.IGNORE_CASE)
     private val SO_I_SAID_END_REGEX = Regex("^so i said([?!.…]*)$", RegexOption.IGNORE_CASE)
     private val TUNING_EXAMS_REGEX = Regex("\\btuning exam(s?)\\b", RegexOption.IGNORE_CASE)
     private val GUINEA_IN_REGEX = Regex("\\bguinea in\\b", RegexOption.IGNORE_CASE)
+    private val CONTRACTION_STUTTER_REGEX = Regex("\\b(that|it|he|she|we|they|you|i)\\s+\\1'(s|m|re|ll|ve|d)\\b", RegexOption.IGNORE_CASE)
     private val DUPLICATE_WORD_REGEX = Regex("\\b([a-zA-Z]{2,})\\s+\\1\\b(?!['’])", RegexOption.IGNORE_CASE)
+    private val COMMA_NOUN_STUTTER_REGEX = Regex("\\b([a-z]{5,}),\\s+\\1\\b(?!['’])")
     private val ALLOWED_DUPLICATE_WORDS = setOf(
         "ha", "no", "wait", "hey", "go", "yes", "oh", "yeah", "stop", "run", "very", "really", "that", "had",
         "now", "there", "well", "bye", "okay", "sorry", "please", "come", "hurry", "fine", "right", "so", "far", "many",
@@ -356,8 +430,8 @@ internal object SiftSentenceRefiner {
             "before began begin behind being believe belong below beneath beside besides best bet better " +
             "between beyond big bill bird bit bite black blade blame blank blast bleed blind block blood blow " +
             "blue board boat body bone book boost boot border bore born boss both bother bottle bottom bought " +
-            "bound box boy brain branch brave break breath breathe bridge brief bright bring broad broke " +
-            "broken brother brought brown brush buddy budget build built bunch burn burst bury bus bush " +
+            "bound box boy bowl brain branch brave break breath breathe bridge brief bright bring broad broke " +
+            "broken brother brought brown brush buddy budget build built bunch burn burst bury bus bush bushy " +
             "business busy buy buyer cabin cage cake call calm came camp can cancel cancer candy cap capable " +
             "captain capture car card care careful careless carry case cash cast cat catch caught cause cave " +
             "cease ceiling center central century certain chain chair challenge champion chance change channel " +
@@ -427,7 +501,7 @@ internal object SiftSentenceRefiner {
             "heroic hesitate hey hidden hide high highway hike hill him himself hint hip hire his history " +
             "hit hive hobby hockey hold hole holiday hollow holy home honest honey honor hood hook hoop hop " +
             "hope hopeful hopeless horizon horn horrible horror horse hose hospital host hostage hostile " +
-            "hot hotel hound hour house hover how however howl hub hug huge huh human humble humor hundred " +
+            "hot hotel hound hour house hover how however howl hub hug huggy huge huh human humble humor hundred " +
             "hung hunger hungry hunt hunter hurl hurry hurt husband hush hut hybrid ice icon idea ideal " +
             "identical identify identity idle idol ignore ill illegal illness illusion illustrate image " +
             "imagine imitate immediate immediately immense immune impact impair impatient imply import " +
@@ -456,7 +530,7 @@ internal object SiftSentenceRefiner {
             "loss lost lot loud lounge love lovely lover low lower loyal luck lucky luggage lukewarm lumber " +
             "lump lunar lunch lung lure lurk lush lust luxury lying machine mad madam made magic magical " +
             "magnet magnificent maid mail main mainly maintain major majority make maker male mall mama " +
-            "mammal man manage manager manner mansion manual many map maple marble march margin marine mark " +
+            "mammal man manage manager manly manner mansion manual many map maple marble march margin marine mark " +
             "market marriage marry marsh martial mask mass massive master mat match mate material math " +
             "matter mature maximum may maybe mayor maze meadow meal mean meaning meant meanwhile measure " +
             "meat mechanic medal media medical medicine medium meet meeting melt member memory men menace " +
@@ -472,7 +546,7 @@ internal object SiftSentenceRefiner {
             "narrow nasty nation national native natural nature naughty naval navigate navy near nearby " +
             "nearly neat necessary neck need needle negative neglect negotiate neighbor neither nephew " +
             "nerve nervous nest net network neutral never nevertheless new newly news next nice nick niece " +
-            "night nightmare nine nineteen ninety ninth nitrogen no noble nobody nod noise noisy none noodle " +
+            "night nightmare nine nineteen ninety ninja ninth nitrogen no noble nobody nod noise noisy none noodle " +
             "noon nor norm normal north northern nose not notable note nothing notice notify notion noun " +
             "novel now nowhere nuclear nude nuisance numb number numerous nurse nut oak oar oath obey object " +
             "oblige obscure observe obsession obstacle obtain obvious occasion occupy occur ocean odd odor " +
@@ -631,6 +705,7 @@ internal object SiftSentenceRefiner {
             "worn worry worse worship worst worth worthy would wound wove wrangle wrap wrath wreak wreath " +
             "wreck wrench wrest wrestle wretch wriggle wring wrinkle wrist write writer writhe wrong wrote " +
             "wrought wrung wry yacht yak yam yank yap yard yarn yawn yea yeah year yearn yeast yell yellow " +
+            "haircut shinobi disobey disrupt apologize shaken eyebrow " +
             "yelp yes yesterday yet yield yoga yogurt yoke yolk yonder you young youngster your yours " +
             "yourself youth yowl zeal zebra zenith zero zest zigzag zinc zip zipper zombie zone zoo zoom"
         ).split(' ').toHashSet()

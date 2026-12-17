@@ -200,16 +200,60 @@ internal object AutoDubtitle {
         }
     }
 
+    /**
+     * Returns up to 45 show character names, episode proper nouns, and anime jargon terms for
+     * Parakeet TDT `modified_beam_search` per-stream neural hotword biasing.
+     */
+    fun currentAsrHotwords(): List<String> = synchronized(refLock) {
+        val out = LinkedHashSet<String>(48)
+        for (name in showGlossaryList) {
+            if (out.size >= 28) break
+            if (name.length >= 4) out.add(name)
+        }
+        for (name in globalProperList) {
+            if (out.size >= 38) break
+            if (name.length >= 4) out.add(name)
+        }
+        for (j in episodeJargon) {
+            if (out.size >= 45) break
+            if (j.length >= 4) out.add(j.replaceFirstChar { it.uppercaseChar() })
+        }
+        out.toList()
+    }
+
     fun recordedCueCount(): Int = synchronized(transcriptLock) { recordedCues.size }
 
     /** Builds a standard numbered `.srt` file from all formatted cues captured during this session. */
     fun exportSrt(): Pair<String, Int> {
-        val snapshot = synchronized(transcriptLock) {
+        val rawSnapshot = synchronized(transcriptLock) {
             recordedCues.values.sortedBy { it.startUs }
         }
-        if (snapshot.isEmpty()) return "" to 0
-        val sb = StringBuilder(snapshot.size * 64)
-        snapshot.forEachIndexed { idx, cue ->
+        if (rawSnapshot.isEmpty()) return "" to 0
+        // Drop overlapping subset duplicates and clamp end timestamps so SRT cues never overlap.
+        val cleaned = ArrayList<RecordedCue>(rawSnapshot.size)
+        for (cue in rawSnapshot) {
+            val prev = cleaned.lastOrNull()
+            if (prev != null && cue.startUs < prev.endUs) {
+                val prevNorm = prev.text.lowercase().replace(WHITESPACE_REGEX, " ").trim()
+                val currNorm = cue.text.lowercase().replace(WHITESPACE_REGEX, " ").trim()
+                if (
+                    abs(cue.startUs - prev.startUs) <= 1_500_000L &&
+                    (prevNorm == currNorm || prevNorm.contains(currNorm) || currNorm.contains(prevNorm))
+                ) {
+                    if (currNorm.length > prevNorm.length) {
+                        cleaned[cleaned.lastIndex] = cue
+                    }
+                    continue
+                }
+                val clampedPrevEnd = max(prev.startUs + 200_000L, cue.startUs - 40_000L)
+                if (clampedPrevEnd < prev.endUs) {
+                    cleaned[cleaned.lastIndex] = prev.copy(endUs = clampedPrevEnd)
+                }
+            }
+            cleaned.add(cue)
+        }
+        val sb = StringBuilder(cleaned.size * 64)
+        cleaned.forEachIndexed { idx, cue ->
             val endUs = if (cue.endUs > cue.startUs + 200_000L) cue.endUs else cue.startUs + 1_500_000L
             sb.append(idx + 1).append('\n')
             sb.append(formatSrtTime(cue.startUs)).append(" --> ").append(formatSrtTime(endUs)).append('\n')
@@ -217,7 +261,7 @@ internal object AutoDubtitle {
         }
         val srt = sb.toString()
         lastExportedSrt = srt
-        return srt to snapshot.size
+        return srt to cleaned.size
     }
 
     private fun formatSrtTime(us: Long): String {
@@ -740,17 +784,41 @@ internal object AutoDubtitle {
             val nearRefBoundary = gap >= REF_SPLIT_GAP_US &&
                 bucket.size >= 4 &&
                 hasNearbyTimestamp(refEndTimesUs, cueEnd, 450_000L)
-            val breaks = bucket.isEmpty() ||
+            val lengthOrDurBreak = w.endUs - cueStart > MAX_LINE_US || currentChars + 1 + len > MAX_CUE_CHARS
+            val naturalBreak = bucket.isEmpty() ||
                 prevEndedSentence ||
                 speakerChanged ||
                 gap > GAP_US ||
                 (gap > SOFT_GAP_US && (currentChars >= 38 || cueEnd - cueStart >= 2_600_000L)) ||
-                nearRefBoundary ||
-                w.endUs - cueStart > MAX_LINE_US ||
-                currentChars + 1 + len > MAX_CUE_CHARS
+                nearRefBoundary
+            val breaks = naturalBreak || lengthOrDurBreak
             if (breaks) {
+                val carryOver = ArrayList<HeardWord>(2)
+                if (!naturalBreak && lengthOrDurBreak && bucket.size >= 4) {
+                    // Pull dangling trailing connectors/articles ("or a", "and the", "of") into the next cue.
+                    while (carryOver.size < 2 && bucket.size >= 3) {
+                        val tail = bucket.last()
+                        val tailNorm = normalizeWord(tail.text)
+                        if (tailNorm in DANGLING_LINE_END_WORDS && tail.text.lastOrNull()?.let { it !in ",.?!…" } == true) {
+                            carryOver.add(0, bucket.removeAt(bucket.lastIndex))
+                        } else {
+                            break
+                        }
+                    }
+                }
                 flushBucket()
-                cueStart = w.startUs
+                if (carryOver.isNotEmpty()) {
+                    for (cw in carryOver) {
+                        if (bucket.isNotEmpty()) currentChars += 1
+                        bucket.add(cw)
+                        currentChars += cw.text.length
+                    }
+                    cueStart = carryOver.first().startUs
+                    cueEnd = carryOver.last().endUs
+                    currentChars += 1
+                } else {
+                    cueStart = w.startUs
+                }
             } else {
                 currentChars += 1
             }
@@ -761,6 +829,15 @@ internal object AutoDubtitle {
         flushBucket()
 
         val newlyBuilt = ArrayList<BuiltCue>(rawBuckets.size)
+        var prevCueEndUs = synchronized(buildLock) { committedCues.lastOrNull()?.endUs ?: Long.MIN_VALUE }
+        var prevCueWords = synchronized(buildLock) {
+            committedCues.lastOrNull()?.formattedRaw
+                ?.lowercase()
+                ?.split(WHITESPACE_REGEX)
+                ?.map { normalizeWord(it) }
+                ?.filter { it.isNotEmpty() }
+                ?: emptyList()
+        }
         for (i in rawBuckets.indices) {
             val cueWords = rawBuckets[i]
             val startUs = cueWords.first().startUs
@@ -773,16 +850,24 @@ internal object AutoDubtitle {
                 charSum >= 70 ||
                 (endUs - startUs) >= 4_200_000L
 
+            val recentForEcho = if (prevCueEndUs != Long.MIN_VALUE && startUs - prevCueEndUs in 0L..6_000_000L) {
+                prevCueWords
+            } else {
+                emptyList()
+            }
             val formattedResult = formatCueInternal(
                 words = cueWords,
                 startUs = startUs,
                 endUs = endUs,
                 censor = null, // keep SRT transcript uncensored; censor on display
+                recentCueWords = recentForEcho,
             )
             val formatted = formattedResult.text
             if (formatted.isEmpty()) continue
             val builtCue = BuiltCue(startUs, endUs, cueWords, formatted, isComplete, isSnapped = formattedResult.isSnapped)
             newlyBuilt.add(builtCue)
+            prevCueEndUs = endUs
+            prevCueWords = formatted.lowercase().split(WHITESPACE_REGEX).map { normalizeWord(it) }.filter { it.isNotEmpty() }
             if (isComplete) {
                 synchronized(transcriptLock) {
                     if (recordedCues.size < MAX_RECORDED_CUES) {
@@ -985,6 +1070,23 @@ internal object AutoDubtitle {
             }
             out.add(if (trimmed === w.text) w else HeardWord(w.startUs, w.endUs, trimmed, w.exactEdges))
             lastNorm = norm
+            // Collapse 2-word ASR chunk-overlap phrase stutters (e.g. "the body the body" within 700 ms),
+            // preserving the end timestamp so the next word doesn't split into a new cue across a fake gap.
+            val n = out.size
+            if (n >= 4 && out[n - 2].startUs - out[n - 3].endUs <= 700_000L) {
+                val a0 = normalizeWord(out[n - 4].text)
+                val a1 = normalizeWord(out[n - 3].text)
+                val b0 = normalizeWord(out[n - 2].text)
+                val b1 = normalizeWord(out[n - 1].text)
+                if (a0 == b0 && a1 == b1 && a0.isNotEmpty() && a1.isNotEmpty() && a1 !in ALLOWED_EMPHASIS_REPEATS) {
+                    val keptEnd = out[n - 1].endUs
+                    val prevSecond = out[n - 3]
+                    out[n - 3] = HeardWord(prevSecond.startUs, max(prevSecond.endUs, keptEnd), prevSecond.text, prevSecond.exactEdges)
+                    out.removeAt(n - 1)
+                    out.removeAt(n - 2)
+                    lastNorm = a1
+                }
+            }
         }
         return out
     }
@@ -1063,13 +1165,14 @@ internal object AutoDubtitle {
         startUs: Long,
         endUs: Long,
         censor: ((String) -> String)? = null,
-    ): String = formatCueInternal(words, startUs, endUs, censor).text
+    ): String = formatCueInternal(words, startUs, endUs, censor, emptyList()).text
 
     private fun formatCueInternal(
         words: List<HeardWord>,
         startUs: Long,
         endUs: Long,
         censor: ((String) -> String)? = null,
+        recentCueWords: List<String> = emptyList(),
     ): FormattedCueResult {
         if (words.isEmpty()) return FormattedCueResult("", false)
         // Drop lone stray filler syllables ("uh", "um", "hm") and <420ms fight-grunt hallucinations
@@ -1120,7 +1223,13 @@ internal object AutoDubtitle {
                 if (ref.endUs >= adjStart - PUNCT_WINDOW_US && ref.startUs <= adjEnd + PUNCT_WINDOW_US) {
                     nearbyRefWords.addAll(ref.lowerWords)
                     val overlap = spokenLower.count { it in ref.lowerWords }
-                    if (ref.endingPunct != null && overlap > bestPunctOverlap) {
+                    val overlapFrac = overlap.toDouble() / spokenLower.size.coerceAtLeast(1)
+                    val punctAllowed = when (ref.endingPunct) {
+                        null -> false
+                        "?!" -> overlap >= 2 && overlapFrac >= 0.50
+                        else -> overlap >= 1 || abs(ref.startUs - adjStart) <= 1_500_000L
+                    }
+                    if (punctAllowed && overlap > bestPunctOverlap) {
                         bestPunctOverlap = overlap
                         bestPunct = ref.endingPunct
                     }
@@ -1396,6 +1505,7 @@ internal object AutoDubtitle {
             allowedProperNounsLower = allowedProperLower,
             nearbyRefWords = refCtx.nearbyRefWords,
             episodeJargon = refCtx.jargon,
+            recentCueWords = recentCueWords,
         )
         if (censor != null) joined = censor(joined)
 
@@ -1408,8 +1518,11 @@ internal object AutoDubtitle {
             }
             val cleanFirstLower = tokens.first().trimEnd(',', '.', '?', '!', '…').lowercase()
             val cleanLastLower = tokens.last().trimEnd(',', '.', '?', '!', '…').lowercase()
+            val safeRefPunct = refCtx.matchedPunct?.takeUnless { p ->
+                (p == "?!" || p == "!") && cleanLastLower in DANGLING_LINE_END_WORDS
+            }
             val punct = when {
-                refCtx.matchedPunct != null -> refCtx.matchedPunct
+                safeRefPunct != null -> safeRefPunct
                 cleanLastLower in TAG_QUESTIONS && tokens.size >= 2 -> "?"
                 cleanFirstLower in QUESTION_STARTERS && tokens.size >= 2 -> "?"
                 else -> "."
@@ -1577,6 +1690,7 @@ internal object AutoDubtitle {
             else -> return null
         }
         val lowerSkeleton = if (allowPhonetic && lower.length >= 4) phoneticSkeleton(lower) else ""
+        val lowerCoarse = if (allowPhonetic && lower.length >= 5) SiftAiProofreader.coarsePhoneticSkeleton(lower) else ""
         var best: String? = null
         var bestDist = maxDist + 1
         for (cand in candidates) {
@@ -1596,6 +1710,14 @@ internal object AutoDubtitle {
                 val skelMatch = (lowerSkeleton.length >= 3 && candSkel == lowerSkeleton && abs(candLower.length - lower.length) <= 3) ||
                     (lowerSkeleton.length == 2 && candSkel == lowerSkeleton && strongPrefix && abs(candLower.length - lower.length) <= 2)
                 if (skelMatch) {
+                    best = cand
+                    bestDist = maxDist
+                } else if (
+                    lowerCoarse.length >= 3 &&
+                    candLower.firstOrNull() == lower.firstOrNull() &&
+                    abs(candLower.length - lower.length) <= 2 &&
+                    SiftAiProofreader.coarsePhoneticSkeleton(candLower) == lowerCoarse
+                ) {
                     best = cand
                     bestDist = maxDist
                 }
@@ -1669,6 +1791,10 @@ internal object AutoDubtitle {
 
     private val NO_COMMA_BEFORE_BREAK = setOf(
         "the", "a", "an", "to", "of", "in", "on", "at", "for", "with", "my", "your", "his", "her", "our", "their",
+    )
+
+    private val DANGLING_LINE_END_WORDS = setOf(
+        "or", "and", "but", "the", "a", "an", "to", "of", "in", "on", "at", "for", "with", "if", "that", "is", "was",
     )
 
     private val NAME_CONTEXT_PRECEDERS = setOf(

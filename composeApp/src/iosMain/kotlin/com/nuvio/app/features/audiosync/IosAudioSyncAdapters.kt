@@ -1,5 +1,6 @@
 package com.nuvio.app.features.audiosync
 
+import com.nuvio.app.features.audiosync.asr.AsrHotwordEncoder
 import com.nuvio.app.features.audiosync.asr.AsrTokens
 import com.nuvio.app.features.audiosync.asr.SpeechToText
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -16,7 +17,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import platform.Foundation.NSData
+import platform.Foundation.NSString
+import platform.Foundation.NSUTF8StringEncoding
 import platform.Foundation.create
+import platform.Foundation.stringWithContentsOfFile
 import platform.posix.memcpy
 
 @OptIn(ExperimentalForeignApi::class)
@@ -56,15 +60,30 @@ internal class IosAudioSyncSpotReader(private val bridge: AudioSyncNativeBridge)
 }
 
 @OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
-private class IosSpeechToText(private val native: AudioSyncNativeRecognizer) : SpeechToText {
-    override fun transcribe(samples: FloatArray): List<Pair<Double, String>> {
+private class IosSpeechToText(
+    private val native: AudioSyncNativeRecognizer,
+    private val hotwordEncoder: AsrHotwordEncoder?,
+) : SpeechToText {
+    override fun transcribe(samples: FloatArray): List<Pair<Double, String>> =
+        transcribe(samples, emptyList())
+
+    override fun transcribe(samples: FloatArray, hotwords: Collection<String>): List<Pair<Double, String>> {
         if (samples.isEmpty()) return emptyList()
         // Normalize quiet anime dialogue (addresses k2-fsa/sherpa-onnx#4024 on Parakeet & boosts Zipformer).
         val normalized = normalizeAsrGain(samples)
         val data = normalized.usePinned { pinned ->
             NSData.create(bytes = pinned.addressOf(0), length = (normalized.size * 4).convert())
         }
-        val transcript = native.transcribe(data, normalized.size)
+        val encodedHotwords = if (hotwords.isNotEmpty() && hotwordEncoder != null) {
+            hotwordEncoder.encode(hotwords)
+        } else {
+            ""
+        }
+        val transcript = if (encodedHotwords.isNotEmpty()) {
+            native.transcribeWithHotwords(data, normalized.size, encodedHotwords)
+        } else {
+            native.transcribe(data, normalized.size)
+        }
         return AsrTokens.merge(transcript.tokens, transcript.timestamps)
     }
 
@@ -136,11 +155,19 @@ internal object IosSharedRecognizer {
             users = 1
             com.nuvio.app.features.sift.SiftDiagnostics.record(
                 "ASR",
-                "loaded ${IosAsrModel.activeModelLabel()} (type=${files.modelType}, threads=$threads)",
+                "loaded ${IosAsrModel.activeModelLabel()} (type=${files.modelType}, threads=$threads, hotwords=${files.isParakeet})",
             )
-            return IosSpeechToText(created).also { speechToText = it }
+            val encoder = if (files.isParakeet) loadHotwordEncoder(files.tokens) else null
+            return IosSpeechToText(created, encoder).also { speechToText = it }
         }
     }
+
+    @OptIn(ExperimentalForeignApi::class)
+    private fun loadHotwordEncoder(tokensPath: String): AsrHotwordEncoder? = runCatching {
+        val contents = NSString.stringWithContentsOfFile(tokensPath, NSUTF8StringEncoding, null)
+            ?: return null
+        AsrHotwordEncoder.fromTokensText(contents)
+    }.getOrNull()
 
     fun release() {
         synchronized(lock) {

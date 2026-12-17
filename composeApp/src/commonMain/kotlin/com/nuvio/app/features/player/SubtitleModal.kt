@@ -94,8 +94,22 @@ fun SubtitleModal(
     modifier: Modifier = Modifier,
     supportsAssStyleCustomization: Boolean = false,
 ) {
+    val dubtitleScores by DubtitleStatus.scores.collectAsStateWithLifecycle()
+    val dubtitleProgress by DubtitleStatus.progress.collectAsStateWithLifecycle()
+    val siftSettings by SiftPreferencesRepository.settings.collectAsStateWithLifecycle()
+    val lastUsedRevision by SiftLastUsed.revision.collectAsStateWithLifecycle()
+    val autoDubtitleActive by com.nuvio.app.features.sift.dubtitle.AutoDubtitle.isActiveFlow.collectAsStateWithLifecycle()
+    val effectiveAddonSubtitles = remember(addonSubtitles, siftSettings.dubtitles, autoDubtitleActive) {
+        val includeAutoDub = siftSettings.dubtitles || autoDubtitleActive
+        if (includeAutoDub && addonSubtitles.none { it.url == com.nuvio.app.features.sift.dubtitle.AutoDubtitle.URL }) {
+            listOf(com.nuvio.app.features.sift.dubtitle.AutoDubtitle.ADDON_SUBTITLE) + addonSubtitles
+        } else {
+            addonSubtitles
+        }
+    }
     val effectiveSelectedAddonSubtitle = selectedAddonSubtitle
-        ?: addonSubtitles.findSelectedAddon(selectedAddonSubtitleId)
+        ?: effectiveAddonSubtitles.findSelectedAddon(selectedAddonSubtitleId)
+        ?: if (autoDubtitleActive) com.nuvio.app.features.sift.dubtitle.AutoDubtitle.ADDON_SUBTITLE else null
     val playbackLanguageKey = selectedSubtitleLanguageKey(
         subtitleTracks = subtitleTracks,
         selectedSubtitleIndex = selectedSubtitleIndex,
@@ -110,11 +124,6 @@ fun SubtitleModal(
         preferredSubtitleTargets(preferredSubtitleLanguage, secondaryPreferredSubtitleLanguage)
     }
     val filtersToPreferredLanguages = subtitleStyle.showOnlyPreferredLanguages && preferredLanguages.isNotEmpty()
-    val dubtitleScores by DubtitleStatus.scores.collectAsStateWithLifecycle()
-    val dubtitleProgress by DubtitleStatus.progress.collectAsStateWithLifecycle()
-    val siftSettings by SiftPreferencesRepository.settings.collectAsStateWithLifecycle()
-    val lastUsedRevision by SiftLastUsed.revision.collectAsStateWithLifecycle()
-    val autoDubtitleActive by com.nuvio.app.features.sift.dubtitle.AutoDubtitle.isActiveFlow.collectAsStateWithLifecycle()
     val siftLastUsedEnabled = siftSettings.lastUsed
     val profanityFilterActive = siftSettings.effectiveRemoveProfanity(DubtitleStatus.isAnimeContent)
     val perAddonLimit = siftSettings.subtitlesPerAddon
@@ -123,7 +132,7 @@ fun SubtitleModal(
     val activeSeason = DubtitleStatus.season
     val activeEpisode = DubtitleStatus.episode
     val subtitleStructureKey = subtitleTracksStructureKey(subtitleTracks)
-    val addonStructureKey = addonSubtitlesStructureKey(addonSubtitles)
+    val addonStructureKey = addonSubtitlesStructureKey(effectiveAddonSubtitles)
     val alwaysShownUrls = remember(dubtitleScores, effectiveSelectedAddonSubtitle) {
         buildSet {
             dubtitleScores.forEach { (url, score) ->
@@ -147,7 +156,7 @@ fun SubtitleModal(
     ) {
         buildSubtitleLanguageItems(
             subtitleTracks = subtitleTracks,
-            addonSubtitles = addonSubtitles,
+            addonSubtitles = effectiveAddonSubtitles,
             preferredLanguages = preferredLanguages,
             showOnlyPreferredLanguages = filtersToPreferredLanguages,
             selectedLanguageKey = playbackLanguageKey,
@@ -170,14 +179,6 @@ fun SubtitleModal(
     val selectedOptionId = pendingOptionId ?: playbackOptionId
     val lastUsedSubtitle = remember(visible, siftLastUsedEnabled, SiftLastUsed.currentShowKey, lastUsedRevision) {
         if (siftLastUsedEnabled) SiftLastUsed.subtitle(SiftLastUsed.currentShowKey) else null
-    }
-    val effectiveAddonSubtitles = remember(addonSubtitles, siftSettings.dubtitles, autoDubtitleActive) {
-        val includeAutoDub = siftSettings.dubtitles || autoDubtitleActive
-        if (includeAutoDub && addonSubtitles.none { it.url == com.nuvio.app.features.sift.dubtitle.AutoDubtitle.URL }) {
-            listOf(com.nuvio.app.features.sift.dubtitle.AutoDubtitle.ADDON_SUBTITLE) + addonSubtitles
-        } else {
-            addonSubtitles
-        }
     }
     val rawOptions = remember(activeLanguageKey, subtitleStructureKey, effectiveAddonSubtitles) {
         buildSubtitleSelectionOptions(activeLanguageKey, subtitleTracks, effectiveAddonSubtitles)
@@ -357,7 +358,7 @@ fun SubtitleModal(
                                         val availableOptions = buildSubtitleSelectionOptions(
                                             item.key,
                                             subtitleTracks,
-                                            addonSubtitles,
+                                            effectiveAddonSubtitles,
                                         )
                                         pendingOptionId = playbackOptionId?.takeIf { id ->
                                             availableOptions.any { it.id == id }

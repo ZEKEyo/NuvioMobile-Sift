@@ -20,21 +20,20 @@ import kotlinx.coroutines.launch
  * Free, zero-API-key, 100% on-device AI dubtitle proofreader backed by Apple's built-in
  * iOS 26/27 `FoundationModels` (`SystemLanguageModel`, ~3B parameters on Neural Engine).
  *
- * Runs asynchronously on a single serialized IO worker in the 30–50 s look-ahead buffer BEFORE
- * cues hit the screen:
- *  - Fixes anime jargon & ASR mishearings ("tuning exams" -> "Chunin exams",
- *    "guinea in" -> "Genin", "since it's" -> "Sensei", "pushier eyebrows" -> "bushier eyebrows")
- *    using the show title, AniList cast/jargon, and the single closest aligned reference line.
- *  - Strictly guarded: uses word-level LCS alignment + per-token phonetic/glossary verification
- *    so refusals, commentary, or translated-subtitle rewrites are rejected while genuine ASR
- *    fixes pass cleanly.
- *  - Gracefully no-ops on Android or older iPhones without Apple Intelligence.
+ * Surgical & zero-hallucination design:
+ *  - Only triggers on cues with an actual ASR anomaly (unknown/garbled word, missing apostrophe,
+ *    or word acoustically near a glossary term) — never touches already-clean English dub lines.
+ *  - Only passes glossary terms acoustically relevant to the cue (never dumping 30 cast names
+ *    that tempt a 3B model into injecting unspoken character names or Japanese honorifics).
+ *  - Strictly forbids inserting unspoken words, adding `-kun`/`-san`/`Sensei`, swapping one valid
+ *    character name for another, or replacing words with acoustically unrelated words.
  */
 internal object SiftAiProofreader {
     private const val SYSTEM_INSTRUCTIONS =
-        "You are a precise subtitle proofreader for English-dubbed anime. " +
-            "Fix ONLY obvious speech-to-text mishearings (character names, Japanese anime terms like Sensei/Chunin/Genin/Jutsu, homophones, grammar slips, and punctuation). " +
-            "NEVER reword, summarize, censor, or replace the English dub wording with a different translation. " +
+        "You are a strict subtitle proofreader for English-dubbed anime. " +
+            "Fix ONLY clearly misheard speech-to-text words (phonetically similar anime names/terms, homophones, missing apostrophes, capitalization, or punctuation). " +
+            "NEVER add character names, honorifics (Sensei, -kun, -san, -chan), or words that were not spoken. " +
+            "NEVER replace one character name with another, and NEVER reword accurate English dub phrasing. " +
             "If the spoken line is already accurate, return it unchanged. " +
             "Output ONLY the single corrected subtitle line with no quotes, labels, or explanations."
 
@@ -46,7 +45,9 @@ internal object SiftAiProofreader {
         val previousCue: String?,
         val showTitle: String?,
         val glossaryTerms: List<String>,
+        val relevantGlossary: List<String>,
         val alignedReferenceLines: List<String>,
+        val hasUnknownGarble: Boolean,
         val epoch: Int,
     )
 
@@ -103,7 +104,14 @@ internal object SiftAiProofreader {
         if (!SiftPreferencesRepository.aiProofreader.value) return
         if (statusCode() != "available") return
         val flat = rawCue.replace('\n', ' ').trim()
-        if (!shouldProofread(flat)) return
+        if (!shouldProofread(flat, glossaryTerms)) return
+        val cueWords = tokenizeLower(flat)
+        val glossaryLower = glossaryTerms.flatMap { tokenizeLower(it) }.toSet()
+        val hasUnknownGarble = cueWords.any { w ->
+            val base = stripPossessive(w)
+            base.length >= 4 && !SiftSentenceRefiner.isCommonEnglishWord(base) && base !in glossaryLower
+        }
+        val relevantGlossary = selectRelevantGlossary(cueWords, glossaryTerms)
         ensureWorker()
         queue.trySend(
             Request(
@@ -114,7 +122,9 @@ internal object SiftAiProofreader {
                 previousCue = previousCue?.replace('\n', ' ')?.trim()?.takeIf { it.isNotEmpty() },
                 showTitle = showTitle?.takeIf { it.isNotBlank() },
                 glossaryTerms = glossaryTerms,
+                relevantGlossary = relevantGlossary,
                 alignedReferenceLines = alignedReferenceLines.take(1),
+                hasUnknownGarble = hasUnknownGarble,
                 epoch = epoch,
             ),
         )
@@ -161,46 +171,96 @@ internal object SiftAiProofreader {
     private fun buildAllowedContextTerms(req: Request): Set<String> {
         val out = HashSet<String>()
         for (term in req.glossaryTerms) {
-            for (w in tokenizeLower(term)) out.add(w)
+            for (w in tokenizeLower(term)) out.add(stripPossessive(w))
         }
         return out
     }
 
     /**
-     * Skip ultra-short trivial interjections ("Huh?", "Yeah.", "Yes, sir."), SFX/signs, and
-     * two-speaker dash cues unless they look mangled.
+     * Surgical trigger: returns true ONLY when [flatCue] shows an actual ASR anomaly (an unknown
+     * non-common word not already in the glossary, a word acoustically close to a glossary term,
+     * a missing-apostrophe plural/possessive, or an adjacent duplicate). Clean normal English lines
+     * skip the 3B model completely so it never hallucinates names or honorifics onto them.
      */
-    internal fun shouldProofread(flatCue: String): Boolean {
+    internal fun shouldProofread(flatCue: String, glossaryTerms: List<String> = emptyList()): Boolean {
         if (flatCue.length < 6) return false
         if (flatCue.startsWith("[") || flatCue.startsWith("(") || flatCue.startsWith("♪") || flatCue.startsWith("- ")) {
             return false
         }
-        val words = flatCue.split(' ').filter { it.isNotBlank() }
-        if (words.size >= 3) return true
-        // Proofread 1-2 word cues only if they contain a non-common/possibly misheard word ("isense", "Highly", "Gaisensei").
-        return words.any { w ->
-            val clean = w.trim { !it.isLetter() }.lowercase()
-            clean.length >= 4 && !SiftSentenceRefiner.isCommonEnglishWord(clean)
+        val words = tokenizeLower(flatCue)
+        if (words.isEmpty()) return false
+        val glossaryLower = HashSet<String>(glossaryTerms.size * 2)
+        for (term in glossaryTerms) {
+            for (t in tokenizeLower(term)) glossaryLower.add(stripPossessive(t))
         }
+
+        // 1) Adjacent duplicate / stuttered tokens.
+        for (i in 1 until words.size) {
+            if (words[i] == words[i - 1] && words[i].length >= 3) return true
+        }
+        // 2) Unknown non-common word not already a valid glossary term (e.g. "Shamiti", "isense", "ninjas").
+        for (w in words) {
+            val base = stripPossessive(w)
+            if (base.length >= 4 && !SiftSentenceRefiner.isCommonEnglishWord(base) && base !in glossaryLower) {
+                return true
+            }
+        }
+        // 3) Common word acoustically close to a show glossary/jargon term (e.g. "tuning" ~ "chunin").
+        if (glossaryLower.isNotEmpty()) {
+            for (w in words) {
+                val base = stripPossessive(w)
+                if (base.length < 4 || base in glossaryLower) continue
+                for (g in glossaryLower) {
+                    if (g.length < 4 || g == base) continue
+                    if (isAcousticallyCloseSingle(base, g)) return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun selectRelevantGlossary(cueWords: List<String>, glossaryTerms: List<String>): List<String> {
+        if (glossaryTerms.isEmpty() || cueWords.isEmpty()) return emptyList()
+        val cueBases = cueWords.map(::stripPossessive)
+        val out = ArrayList<String>(8)
+        for (term in glossaryTerms) {
+            val termWords = tokenizeLower(term).map(::stripPossessive)
+            val relevant = termWords.any { tw ->
+                tw.length >= 3 && cueBases.any { cw ->
+                    cw == tw || (cw.length >= 4 && tw.length >= 4 && isAcousticallyCloseSingle(cw, tw))
+                }
+            }
+            if (relevant) {
+                out.add(term)
+                if (out.size >= 8) break
+            }
+        }
+        return out
     }
 
     private fun buildPrompt(req: Request): String = buildString {
         req.showTitle?.let { appendLine("Show: $it") }
-        if (req.glossaryTerms.isNotEmpty()) {
-            appendLine("Glossary: ${req.glossaryTerms.take(30).joinToString(", ")}")
+        if (req.relevantGlossary.isNotEmpty()) {
+            appendLine("Possible matching names/terms: ${req.relevantGlossary.joinToString(", ")}")
         }
-        req.alignedReferenceLines.firstOrNull()?.let { line ->
-            appendLine("Translated reference nearby (for names/terms/context only, keep English dub wording): ${line.take(120)}")
+        // Only pass a translated reference line when there is an actual unknown garbled word.
+        if (req.hasUnknownGarble) {
+            req.alignedReferenceLines.firstOrNull()?.let { line ->
+                appendLine("Reference context (spelling only — do NOT add unspoken names or honorifics): ${line.take(100)}")
+            }
         }
-        req.previousCue?.let { appendLine("Previous line: ${it.take(100)}") }
+        req.previousCue?.let { appendLine("Previous line: ${it.take(80)}") }
         append("Spoken line to proofread: ")
         append(req.rawCue)
     }
 
     /**
-     * Strict safety validator: accepts ONLY clean, single-cue corrections that preserve the spoken
-     * dub's structure and wording via word-level LCS alignment + phonetic/glossary verification,
-     * rejecting AI refusals, explanations, or translated-subtitle rewrites.
+     * Strict zero-hallucination safety validator:
+     * - Forbids inserting ANY unspoken words (kills ", Sensei", ", Lee", ", Sasuke", ", Izumi-kun").
+     * - Forbids swapping an already-valid glossary character name for a different name ("Kana's" -> "Migi's").
+     * - Forbids adding Japanese honorifics ("-kun", "-san", "-chan", "-sama") absent from original.
+     * - Requires EVERY substituted word (including glossary names!) to be acoustically/phonetically
+     *   justified against the unmatched original word(s).
      */
     internal fun validateProposal(
         original: String,
@@ -209,7 +269,6 @@ internal object SiftAiProofreader {
     ): String? {
         if (rawProposal.isNullOrBlank()) return null
         var cleaned = rawProposal.trim()
-        // Strip leading markdown/label prefixes if the small model included one.
         for (prefix in STRIP_PREFIXES) {
             if (cleaned.startsWith(prefix, ignoreCase = true)) {
                 cleaned = cleaned.substring(prefix.length).trim()
@@ -223,14 +282,25 @@ internal object SiftAiProofreader {
 
         val origLower = original.lowercase()
         val lower = cleaned.lowercase()
-        // Only reject refusal/meta phrases that were NOT already present in the original dub line!
         if (REFUSAL_MARKERS.any { marker -> lower.contains(marker) && !origLower.contains(marker) }) {
             return null
         }
+        // Reject newly injected Japanese honorific suffixes ("-kun", "-san", "-chan", "-sama") or doubled hyphenated words ("Sensei-sensei").
+        if (JAPANESE_HONORIFIC_SUFFIX_REGEX.containsMatchIn(cleaned) && !JAPANESE_HONORIFIC_SUFFIX_REGEX.containsMatchIn(original)) {
+            return null
+        }
+        if (HYPHEN_DOUBLED_WORD_REGEX.containsMatchIn(cleaned) && !HYPHEN_DOUBLED_WORD_REGEX.containsMatchIn(original)) {
+            return null
+        }
 
-        // Tight length ratio guard (slightly wider only for very short <18-char cues like "Guys and safe!" -> "Guy Sensei!").
+        // Preserve terminal punctuation if original ended with sentence punctuation and LLM dropped it.
+        val origEnd = original.trimEnd().lastOrNull()
+        if (origEnd != null && origEnd in ".?!…" && cleaned.last() !in ".?!…") {
+            cleaned += origEnd
+        }
+
         val ratio = cleaned.length.toDouble() / original.length.coerceAtLeast(1)
-        val allowedRatio = if (original.length < 18) 0.55..1.55 else 0.65..1.40
+        val allowedRatio = if (original.length < 18) 0.55..1.50 else 0.68..1.35
         if (ratio !in allowedRatio) return null
 
         val origWords = tokenizeLower(original)
@@ -242,7 +312,7 @@ internal object SiftAiProofreader {
             return stripDoubleTrailingPunct(cleaned)
         }
 
-        // Word-level LCS alignment: verify that only a small, justified set of tokens changed.
+        // Word-level LCS alignment.
         val (origMatched, propMatched) = computeWordLcsMask(origWords, propWords)
         val lcsLen = origMatched.count { it }
         val unmatchedOrig = ArrayList<String>()
@@ -260,12 +330,36 @@ internal object SiftAiProofreader {
             if (!propMatched[j]) unmatchedProp.add(propWords[j])
         }
 
+        // RULE A: ZERO UNSPOKEN WORD INSERTIONS!
+        // If every original word already matched, no new words may ever be added.
+        if (unmatchedOrig.isEmpty() && unmatchedProp.isNotEmpty()) return null
+
+        // RULE B: NEVER GROW WORD COUNT unless splitting a single fused garbled word (e.g. "isense" -> "his sensei", "highly" -> "hi lee").
+        if (propWords.size > origWords.size) {
+            if (propWords.size - origWords.size > 1) return null
+            if (unmatchedOrig.size != 1 || unmatchedProp.size != 2) return null
+            val fusedOrig = unmatchedOrig[0]
+            val mergedProp = unmatchedProp[0] + unmatchedProp[1]
+            if (!isClosePair(mergedProp, consonantSkeleton(mergedProp), fusedOrig)) return null
+        }
+
         val allowedContextLower = if (allowedContextTerms.isEmpty()) {
             emptySet()
         } else {
-            allowedContextTerms.mapTo(HashSet()) { it.lowercase() }
+            allowedContextTerms.mapTo(HashSet()) { stripPossessive(it.lowercase()) }
         }
 
+        // RULE C: NEVER swap an already-valid glossary character name (e.g. "Kana's") for another word ("Migi's")!
+        for (ow in unmatchedOrig) {
+            val base = stripPossessive(ow)
+            if (base.length >= 3 && base in allowedContextLower) {
+                // Only allow apostrophe/possessive normalization on the SAME character name ("Kana" <-> "Kana's").
+                val sameCharacterKept = unmatchedProp.any { pw -> stripPossessive(pw) == base }
+                if (!sameCharacterKept) return null
+            }
+        }
+
+        // Edit budget check.
         if (origWords.size >= 4) {
             val maxPropChanged = max(2, (origWords.size * 0.35).toInt())
             val maxOrigChanged = max(2, (origWords.size * 0.40).toInt())
@@ -274,24 +368,25 @@ internal object SiftAiProofreader {
         } else {
             if (abs(propWords.size - origWords.size) > 1) return null
             if (unmatchedProp.size > 2) return null
-            // Short cue must keep at least one literal or phonetically close anchor word from the original.
-            val hasAnchor = lcsLen >= 1 || unmatchedProp.any { pw ->
-                isPhoneticallyCloseToAny(pw, unmatchedOrig, unmatchedOrigMerged)
-            }
-            if (!hasAnchor) return null
         }
 
-        // Every newly introduced word must be justified as either:
-        // 1) Phonetically/orthographically close to an unmatched original word (or adjacent merged pair),
-        // 2) An explicit glossary term or non-common anime proper noun/jargon term replacing an unmatched token, OR
-        // 3) A tiny grammatical glue word ("his", "her", "the", "a", "an") paired with a non-common ASR garble fix.
-        val hasNonCommonOrigGarble = unmatchedOrig.any { ow -> ow.length >= 4 && !SiftSentenceRefiner.isCommonEnglishWord(ow) }
+        // RULE D: EVERY introduced word MUST be acoustically/phonetically justified against the
+        // unmatched original word(s) — NEVER allowing "him" -> "Izumi", "sir" -> "Sensei",
+        // or "everybody" -> "everyone"!
+        val joinedOrig = unmatchedOrig.joinToString("")
+        val joinedProp = unmatchedProp.joinToString("")
+        val multiWordAcousticMatch = unmatchedOrig.size >= 2 &&
+            unmatchedProp.size <= unmatchedOrig.size &&
+            isJoinedSpanAcousticMatch(joinedOrig, joinedProp)
+
+        val hasNonCommonOrigGarble = unmatchedOrig.any { ow ->
+            val b = stripPossessive(ow)
+            b.length >= 4 && !SiftSentenceRefiner.isCommonEnglishWord(b)
+        }
         for (pw in unmatchedProp) {
             val closeToOrig = isPhoneticallyCloseToAny(pw, unmatchedOrig, unmatchedOrigMerged)
-            val isContextOrJargon = pw in allowedContextLower ||
-                (pw.length >= 4 && !SiftSentenceRefiner.isCommonEnglishWord(pw) && unmatchedOrig.isNotEmpty())
             val isGarbleSplitGlue = hasNonCommonOrigGarble && pw in GARBLE_SPLIT_GLUE_WORDS && unmatchedProp.size >= 2
-            if (!closeToOrig && !isContextOrJargon && !isGarbleSplitGlue) {
+            if (!closeToOrig && !multiWordAcousticMatch && !isGarbleSplitGlue) {
                 return null
             }
         }
@@ -305,6 +400,20 @@ internal object SiftAiProofreader {
         } else {
             text
         }
+
+    private fun stripPossessive(word: String): String =
+        if (word.length >= 4 && word.endsWith("'s")) word.dropLast(2) else word
+
+    private fun isAcousticallyCloseSingle(a: String, b: String): Boolean {
+        if (a == b) return true
+        val minLen = min(a.length, b.length)
+        if (minLen < 4 || abs(a.length - b.length) > 2) return false
+        if (editDistance(a, b, 3) <= 2) return true
+        if (minLen >= 5 && hasSharedSubstring(a, b, 4)) return true
+        val ca = coarsePhoneticSkeleton(a)
+        val cb = coarsePhoneticSkeleton(b)
+        return ca.length >= 3 && ca == cb && a[0] == b[0]
+    }
 
     private fun isPhoneticallyCloseToAny(
         proposed: String,
@@ -324,13 +433,55 @@ internal object SiftAiProofreader {
     private fun isClosePair(proposed: String, propSkel: String, orig: String): Boolean {
         val minLen = min(proposed.length, orig.length)
         val maxDist = if (minLen >= 4) 2 else 1
-        if (editDistance(proposed, orig, maxDist + 1) <= maxDist) return true
-        if (propSkel.length >= 2 && abs(proposed.length - orig.length) <= 3) {
-            val origSkel = consonantSkeleton(orig)
-            if (origSkel == propSkel || (propSkel.length >= 3 && origSkel.contains(propSkel))) return true
+        // Never treat two unrelated 3-letter words ("him" vs "her" is 2 edits; maxDist=1 allows "aye"->"eye").
+        if (editDistance(proposed, orig, maxDist + 1) <= maxDist) {
+            // Guard against synonym swaps on long common words like "everybody" <-> "everyone" (dist=4 anyway)
+            // or short function words like "his" <-> "him" unless there's strong overlap.
+            if (minLen <= 3 && proposed[0] != orig[0] && proposed.takeLast(2) != orig.takeLast(2)) {
+                return false
+            }
+            return true
         }
-        if (minLen >= 5 && hasSharedSubstring(proposed, orig, 4)) return true
+        if (minLen >= 4 && abs(proposed.length - orig.length) <= 3) {
+            val origSkel = consonantSkeleton(orig)
+            if (propSkel.length >= 2 && (origSkel == propSkel || (propSkel.length >= 3 && origSkel.contains(propSkel)))) {
+                return true
+            }
+            val propCoarse = coarsePhoneticSkeleton(proposed)
+            val origCoarse = coarsePhoneticSkeleton(orig)
+            if (propCoarse.length >= 3 && propCoarse == origCoarse && abs(proposed.length - orig.length) <= 2) {
+                return true
+            }
+        }
+        if (minLen >= 5 && !SiftSentenceRefiner.isCommonEnglishWord(proposed) && hasSharedSubstring(proposed, orig, 4)) {
+            return true
+        }
         return false
+    }
+
+    /**
+     * Checks acoustic alignment of a multi-word phonetic split/merge like `"guysandsafe"` -> `"guysensei"`
+     * or `"guineain"` -> `"genin"`.
+     */
+    private fun isJoinedSpanAcousticMatch(joinedOrig: String, joinedProp: String): Boolean {
+        if (joinedOrig.length < 5 || joinedProp.length < 5) return false
+        if (abs(joinedOrig.length - joinedProp.length) > 3) return false
+        if (joinedOrig[0] != joinedProp[0]) return false
+        val skelOrig = coarsePhoneticSkeleton(joinedOrig)
+        val skelProp = coarsePhoneticSkeleton(joinedProp)
+        if (skelProp.length < 3 || skelOrig.length < 3) return false
+        if (skelOrig == skelProp) return true
+        return isSubsequence(skelProp, skelOrig) && abs(skelOrig.length - skelProp.length) <= 2
+    }
+
+    private fun isSubsequence(small: String, big: String): Boolean {
+        var i = 0
+        var j = 0
+        while (i < small.length && j < big.length) {
+            if (small[i] == big[j]) i++
+            j++
+        }
+        return i == small.length
     }
 
     private fun hasSharedSubstring(a: String, b: String, len: Int): Boolean {
@@ -394,6 +545,55 @@ internal object SiftAiProofreader {
         return sb.toString()
     }
 
+    /**
+     * Coarse acoustic skeleton merging confusable ASR consonant classes:
+     * `m/n -> n`, `t/d/ch/j -> t`, `p/b/f/v -> p`, `k/g/q -> k`, `s/z/sh -> s`, `l/r -> l`.
+     * Matches "shamiti" ("snt") <-> "shinichi" ("snt") while rejecting "him" ("n") <-> "izumi" ("sn").
+     */
+    internal fun coarsePhoneticSkeleton(lower: String): String {
+        val sb = StringBuilder(lower.length)
+        var prev = '\u0000'
+        var i = 0
+        while (i < lower.length) {
+            val c = lower[i]
+            val next = if (i + 1 < lower.length) lower[i + 1] else '\u0000'
+            val mapped = when {
+                c == 'c' && next == 'h' -> {
+                    i++
+                    't'
+                }
+                c == 's' && next == 'h' -> {
+                    i++
+                    's'
+                }
+                c == 't' && next == 'h' -> {
+                    i++
+                    't'
+                }
+                c == 'p' && next == 'h' -> {
+                    i++
+                    'p'
+                }
+                c in "mn" -> 'n'
+                c in "tdj" -> 't'
+                c in "pbfvw" -> 'p'
+                c in "kgcq" -> 'k'
+                c in "szx" -> 's'
+                c in "lr" -> 'l'
+                else -> {
+                    i++
+                    continue
+                }
+            }
+            if (mapped != prev) {
+                sb.append(mapped)
+                prev = mapped
+            }
+            i++
+        }
+        return sb.toString()
+    }
+
     private fun editDistance(a: String, b: String, cap: Int): Int {
         val m = a.length
         val n = b.length
@@ -420,11 +620,14 @@ internal object SiftAiProofreader {
 
     private fun tokenizeLower(text: String): List<String> =
         text.lowercase()
+            .replace('’', '\'')
             .split(WHITESPACE_REGEX)
             .map { it.trim { c -> !c.isLetterOrDigit() && c != '\'' } }
             .filter { it.isNotEmpty() }
 
     private val WHITESPACE_REGEX = Regex("\\s+")
+    private val JAPANESE_HONORIFIC_SUFFIX_REGEX = Regex("\\b[a-zA-Z]{2,}-(?:kun|san|chan|sama|sensei|dono)\\b", RegexOption.IGNORE_CASE)
+    private val HYPHEN_DOUBLED_WORD_REGEX = Regex("\\b([a-zA-Z]{3,})-\\1\\b", RegexOption.IGNORE_CASE)
     private val GARBLE_SPLIT_GLUE_WORDS = setOf("his", "her", "my", "our", "the", "a", "an", "to", "of", "in", "it", "is")
     private val STRIP_PREFIXES = listOf(
         "Corrected:", "Corrected line:", "Proofread:", "Output:", "Subtitle:", "Line:",

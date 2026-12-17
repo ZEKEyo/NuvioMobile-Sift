@@ -66,13 +66,25 @@ internal class SpeechSegmenter(
         }
         append(chunk)
         if (probability >= speechThreshold) lastSpeechFrame = frame
-        if (frame - lastSpeechFrame > hangoverFrames || bufferFrames >= maxSegmentFrames) finish()
+        val softPauseCut = bufferFrames >= (maxSegmentFrames * 3 / 4) && (frame - lastSpeechFrame >= 3)
+        if (frame - lastSpeechFrame > hangoverFrames || softPauseCut || bufferFrames >= maxSegmentFrames) finish()
     }
 
     override fun onReset() = synchronized(lock) { flushPending() }
 
     /** The audio ends here (e.g. sampling is done): hands on the speech in progress. */
     fun flush() = synchronized(lock) { flushPending() }
+
+    /**
+     * Ends a rolling chunk without emitting speech still in progress at the chunk boundary,
+     * returning the unfinished segment's `startFrame` (or `-1` if currently silent) so the
+     * listener can rewind the next overlapping chunk before that sentence and transcribe it whole.
+     */
+    fun flushOrDeferUnfinished(): Int = synchronized(lock) {
+        val cutoff = if (inSpeech) startFrame else -1
+        discard()
+        cutoff
+    }
 
     private fun flushPending() {
         if (inSpeech) finish()
@@ -110,7 +122,7 @@ internal class SpeechSegmenter(
         private const val TAIL_FRAMES = 4
         private const val HANGOVER_FRAMES = 8
         private const val MIN_SPEECH_FRAMES = 6
-        /** 12 s. */
-        private const val MAX_SEGMENT_FRAMES = 375
+        /** 14 s hard cap (soft-cuts on the first >=96 ms micro-pause after 10.5 s). */
+        private const val MAX_SEGMENT_FRAMES = 438
     }
 }

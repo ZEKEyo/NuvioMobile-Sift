@@ -69,7 +69,11 @@ internal fun PlayerScreenRuntime.BindAutoSyncRuntimeEffects() {
         // Runs once playerController is set, which Nuvio only does for the live playback key.
         activeController?.let { configureAutoSyncController(it) }
         DubtitleStatus.onAutoSwitchRequested = { bestUrl, delayMs, percent ->
-            if (activeController != null) {
+            if (
+                activeController != null &&
+                !com.nuvio.app.features.sift.dubtitle.AutoDubtitle.active &&
+                !isUserExplicitSubtitleSelection
+            ) {
                 val clampedDelay = delayMs.coerceIn(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS)
                 if (bestUrl.startsWith(DubtitleStatus.EMBEDDED_PREFIX)) {
                     val embeddedId = bestUrl.removePrefix(DubtitleStatus.EMBEDDED_PREFIX)

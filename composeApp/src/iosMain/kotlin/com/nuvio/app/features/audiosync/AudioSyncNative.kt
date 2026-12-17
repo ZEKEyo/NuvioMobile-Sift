@@ -18,6 +18,8 @@ class AudioSyncNativeTranscript(val tokens: List<String>, val timestamps: List<D
 interface AudioSyncNativeRecognizer {
     fun transcribe(samples: NSData, frames: Int): AudioSyncNativeTranscript
 
+    fun transcribeWithHotwords(samples: NSData, frames: Int, hotwords: String): AudioSyncNativeTranscript
+
     fun close()
 }
 

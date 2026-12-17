@@ -19,6 +19,11 @@ class SherpaSpeechToText(
 ) : SpeechToText, AutoCloseable {
     val modelFormat = AsrModelFiles.format(modelDir)
     val isParakeetModel = AsrModelFiles.isParakeet(modelDir)
+    private val parakeetHotwordEncoder: AsrHotwordEncoder? = if (isParakeetModel) {
+        runCatching { AsrHotwordEncoder.fromTokensText(File(modelDir, AsrModel.TOKENS).readText()) }.getOrNull()
+    } else {
+        null
+    }
     private val recognizer = OfflineRecognizer(
         config = OfflineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
@@ -33,12 +38,26 @@ class SherpaSpeechToText(
                 modelType = if (isParakeetModel) AsrModelFiles.PARAKEET_MODEL_TYPE else AsrModelFiles.ZIPFORMER_MODEL_TYPE,
                 provider = AsrModelFiles.provider(modelDir, modelFormat, lowMemory),
             ),
-            decodingMethod = "greedy_search",
+            decodingMethod = if (isParakeetModel) "modified_beam_search" else "greedy_search",
+            maxActivePaths = 4,
+            hotwordsScore = AsrHotwordEncoder.PARAKEET_HOTWORDS_SCORE,
         ),
     )
 
-    override fun transcribe(samples: FloatArray): List<Pair<Double, String>> {
-        val stream = recognizer.createStream()
+    override fun transcribe(samples: FloatArray): List<Pair<Double, String>> =
+        transcribe(samples, emptyList())
+
+    override fun transcribe(samples: FloatArray, hotwords: Collection<String>): List<Pair<Double, String>> {
+        val encoded = if (isParakeetModel && hotwords.isNotEmpty() && parakeetHotwordEncoder != null) {
+            parakeetHotwordEncoder.encode(hotwords)
+        } else {
+            ""
+        }
+        val stream = if (encoded.isNotEmpty()) {
+            runCatching { recognizer.createStream(encoded) }.getOrElse { recognizer.createStream() }
+        } else {
+            recognizer.createStream()
+        }
         try {
             val normalized = normalizeGain(samples)
             stream.acceptWaveform(normalized, SAMPLE_RATE)
