@@ -1,6 +1,6 @@
 # Nuvio Sift for iPhone: handoff (read this first)
 
-Context for any developer or AI agent picking up the iPhone side of Sift. Last updated 2026-12-16.
+Context for any developer or AI agent picking up the iPhone side of Sift. Last updated 2026-12-17.
 
 This repo is `ZEKEyo/NuvioMobile-Sift`, a fork of NuvioMedia/NuvioMobile. **Work on branch `cmp-rewrite`, the default; `main` is legacy.**
 
@@ -37,7 +37,11 @@ All three are on Android TV (with Scene skipping planned). **The iPhone app has 
 - **`update-store-source.yml`** is gated to the upstream repo (`if: github.repository == 'NuvioMedia/NuvioMobile'`), so it doesn't run here.
 - **Xcode 26.6 lacked the iOS 27 APIs this code uses.** That is why the workflow uses the `xcode-27` runner.
 
-## Current state (2026-12-16)
+## Current state (2026-12-17)
+- **Shipped in `ios-sift-22` (100% parity with TV `sift-25`):**
+  - **Apple Intelligence On-Device 3B AI Dubtitle Proofreader (`FoundationModels` / `SystemLanguageModel(guardrails: .permissiveContentTransformations)`):** 100% free, zero-API-key, zero-download on-device LLM proofreader on iOS 26/27 (`AudioSyncNativeBridge.swift`, `SiftAiProofreader.kt`, `SiftPlaybackSettings.kt`). Weak-linked via `-weak_framework FoundationModels` so iOS 16–25 never crashes on launch; serialized IO worker with timeout task cancellation; word-level LCS alignment + phonetic/glossary verification + atomic session-epoch cue updates; live Apple Intelligence status refresh on resume/model-ready.
+  - **Anime `"Sensei"` & frequency-ranked episode jargon engine + SRT polish (`SiftSentenceRefiner.kt`, `AutoDubtitle.kt`):** extracts frequency-ranked lowercase non-common episode jargon (`sensei`, `chunin`, `genin`, `jutsu`, `chakra`, etc.) from verified reference subtitles (including secondary tracks), repairs `"Sensei"` / `"Guy Sensei"` / `"Chunin exams"` / `"Genin"` / `"bushier eyebrows"` / `"good eye"` / `"super bowl haircut"`, fixes double trailing punctuation (`drops,.`, `Wait,.`, `turtle,…`), and collapses unpunctuated/clipped stutters (`rule rule`, `Kakai Kakashi`) while preserving natural repeats (`Now, now`, `There, there`, `Sasuke, Sasuke`) and plurals/possessives (`Hokage Hokages`, `Naruto Naruto's`).
+- **`ios-sift-21` is the latest live release** (commit `b4d028ba`, run #21 attempt #11 `49785049721`), mirrored to `ZEKEyo/NuvioTV-Sift` Releases (`ios-sift-21` + `ios-latest`).
 - **Shipped in `ios-sift-21` (100% parity with TV `sift-24`):**
   - **Common-word shield + Contextual "read-back" refiner (`SiftSentenceRefiner.kt`, `AutoDubtitle.kt`):** stops anime cast glossaries from overwriting ordinary English words (`got`≠`Gon`, `going`≠`Ging`, `amount`≠`Aunt`, `slowly`≠`Silva`, `matter`≠`Master`), fixes genuine misheard anime names (`kilo`→`Killua`, `netaro`→`Netero`), repairs clear grammar/homophone slips (`You're never get`→`You'll never get`, `We're only used`→`We've only used`, combat `fainting`→`feinting`), and strips stray mid-sentence caps.
   - **Verified-only reference SFX seeding (`SiftDubtitleCoordinator.kt`, `AutoDubtitle.kt`):** stops seeding `AutoDubtitle` SFX/signs from unscored addon subtitles (eliminates wrong-episode cues like `( Ikalgo stammering )`); only seeds from verified `>= 45%` matching subtitles for the playing episode.

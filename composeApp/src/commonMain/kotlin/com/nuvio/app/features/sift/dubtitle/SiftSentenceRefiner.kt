@@ -69,11 +69,12 @@ internal object SiftSentenceRefiner {
         sentence: String,
         allowedProperNounsLower: Set<String> = emptySet(),
         nearbyRefWords: Set<String> = emptySet(),
+        episodeJargon: Set<String> = emptySet(),
     ): String {
         if (sentence.isBlank()) return sentence
         var out = sentence
 
-        // 1) Contextual idiom & homophone repairs (only fire on unambiguous English patterns).
+        // 1) Contextual idiom, anime jargon ("Sensei" / "Chunin" / "Genin"), & homophone repairs.
         out = MASTER_OF_FACT_REGEX.replace(out) { m ->
             preserveLeadCase(m.value, "as a matter of fact")
         }
@@ -86,6 +87,15 @@ internal object SiftSentenceRefiner {
         out = PRETTY_CLICK_REGEX.replace(out) { m ->
             preserveLeadCase(m.value, "pretty slick about")
         }
+        out = GOOD_AYE_REGEX.replace(out) { m ->
+            preserveLeadCase(m.value, "good eye")
+        }
+        out = SUPER_BOWL_HAIRCUT_REGEX.replace(out) { m ->
+            preserveLeadCase(m.value, "super bowl haircut")
+        }
+        out = PUSHIER_EYEBROWS_REGEX.replace(out) { m ->
+            preserveLeadCase(m.value, if (m.value.endsWith("s", ignoreCase = true)) "bushier eyebrows" else "bushier eyebrow")
+        }
         out = AUNT_OF_REGEX.replace(out) { m ->
             val adj = m.groupValues[1]
             "$adj amount of"
@@ -94,6 +104,43 @@ internal object SiftSentenceRefiner {
             out = FAINTING_REGEX.replace(out) { m ->
                 preserveLeadCase(m.value, "feinting")
             }
+        }
+
+        // Anime honorific & show jargon repairs (gated on the show/episode actually using these terms).
+        val hasSenseiContext = "sensei" in episodeJargon ||
+            "sensei" in nearbyRefWords ||
+            "sensei" in allowedProperNounsLower ||
+            out.contains("sensei", ignoreCase = true)
+        if (hasSenseiContext) {
+            out = GAISENSEI_REGEX.replace(out, "Gai Sensei")
+            out = GUYS_AND_SAFE_REGEX.replace(out) { m -> preserveLeadCase(m.value, "Guy Sensei") }
+            out = ISENSE_REGEX.replace(out) { m -> preserveLeadCase(m.value, "his sensei") }
+            out = SINCE_I_END_REGEX.replace(out) { m ->
+                val prefix = m.groupValues[1]
+                "${prefix}Sensei"
+            }
+            if ("sensei" in nearbyRefWords) {
+                out = SO_I_SAID_END_REGEX.replace(out) { m ->
+                    preserveLeadCase(m.value, "Sensei") + m.groupValues[1]
+                }
+            }
+        }
+        if ("chunin" in episodeJargon || "chunin" in nearbyRefWords || "chunin" in allowedProperNounsLower) {
+            out = TUNING_EXAMS_REGEX.replace(out) { m ->
+                val plural = m.groupValues[1]
+                "Chunin exam$plural"
+            }
+        }
+        if ("genin" in episodeJargon || "genin" in nearbyRefWords || "genin" in allowedProperNounsLower) {
+            out = GUINEA_IN_REGEX.replace(out, "Genin")
+        }
+
+        // Collapse accidental unpunctuated stutter duplicates ("rule rule", "the the"),
+        // preserving comma-separated natural speech ("Now, now", "There, there", "Sasuke, Sasuke").
+        out = DUPLICATE_WORD_REGEX.replace(out) { m ->
+            val word = m.groupValues[1]
+            val lower = word.lowercase()
+            if (lower in ALLOWED_DUPLICATE_WORDS || lower in allowedProperNounsLower) m.value else word
         }
 
         // 2) Syntactic grammar self-check: "You're never <baseVerb>" -> "You'll never <baseVerb>"
@@ -149,15 +196,18 @@ internal object SiftSentenceRefiner {
                 val isAllCapsAcronym = core.length in 2..4 && core.all { it.isUpperCase() } && lower !in COMMON_WORDS
                 var nextCore = core
 
-                // Reference-assisted single-word repair for non-common unknown tokens.
-                if (
-                    nearbyRefWords.isNotEmpty() &&
-                    lower.length >= 4 &&
-                    lower !in nearbyRefWords &&
-                    !isCommonEnglishWord(lower) &&
-                    lower !in allowedProperNounsLower
-                ) {
-                    val refMatch = findCloseReferenceWord(lower, nearbyRefWords)
+                // Reference-assisted single-word repair:
+                // 1) Unknown/non-common near-miss against nearby reference words, OR
+                // 2) Common-word phonetic slip (e.g. "pushier" -> "bushier") when a distinctive
+                //    nearby reference word is 1 edit away and shares the same ending.
+                if (nearbyRefWords.isNotEmpty() && lower.length >= 4 && lower !in nearbyRefWords && lower !in allowedProperNounsLower) {
+                    val refMatch = if (!isCommonEnglishWord(lower)) {
+                        findCloseReferenceWord(lower, nearbyRefWords, requireNonCommonCand = false)
+                    } else if (lower.length >= 6) {
+                        findCloseReferenceWord(lower, nearbyRefWords, requireNonCommonCand = true)
+                    } else {
+                        null
+                    }
                     if (refMatch != null) {
                         nextCore = if (core[0].isUpperCase()) {
                             refMatch.replaceFirstChar { it.uppercaseChar() }
@@ -194,12 +244,23 @@ internal object SiftSentenceRefiner {
         return fixed.joinToString(" ")
     }
 
-    private fun findCloseReferenceWord(lower: String, nearbyRefWords: Set<String>): String? {
+    private fun findCloseReferenceWord(
+        lower: String,
+        nearbyRefWords: Set<String>,
+        requireNonCommonCand: Boolean,
+    ): String? {
         var best: String? = null
         var bestDist = 2
         for (cand in nearbyRefWords) {
             if (cand.length < 4 || abs(cand.length - lower.length) > 1) continue
-            if (cand[0] != lower[0]) continue
+            if (requireNonCommonCand) {
+                if (isCommonEnglishWord(cand)) continue
+                val sameStart = cand[0] == lower[0]
+                val sameTail = cand.length >= 5 && lower.length >= 5 && cand.takeLast(4) == lower.takeLast(4)
+                if (!sameStart && !sameTail) continue
+            } else if (cand[0] != lower[0]) {
+                continue
+            }
             val d = editDistance(lower, cand, bestDist)
             if (d < bestDist) {
                 bestDist = d
@@ -244,6 +305,21 @@ internal object SiftSentenceRefiner {
     private val KEEP_AT_THE_FOR_REGEX = Regex("\\bkeep at the for\\b", RegexOption.IGNORE_CASE)
     private val ENTIRE_YEAH_REGEX = Regex("\\ban entire yeah\\b", RegexOption.IGNORE_CASE)
     private val PRETTY_CLICK_REGEX = Regex("\\bpretty click about\\b", RegexOption.IGNORE_CASE)
+    private val GOOD_AYE_REGEX = Regex("\\bgood aye\\b", RegexOption.IGNORE_CASE)
+    private val SUPER_BOWL_HAIRCUT_REGEX = Regex("\\bsuper Bowl haircut\\b")
+    private val PUSHIER_EYEBROWS_REGEX = Regex("\\bpushier eyebrows?\\b", RegexOption.IGNORE_CASE)
+    private val GAISENSEI_REGEX = Regex("\\bgaisensei\\b", RegexOption.IGNORE_CASE)
+    private val GUYS_AND_SAFE_REGEX = Regex("\\bguys? and safe\\b", RegexOption.IGNORE_CASE)
+    private val ISENSE_REGEX = Regex("\\bisense\\b", RegexOption.IGNORE_CASE)
+    private val SINCE_I_END_REGEX = Regex("\\b(sir,\\s*|sorry,\\s*|forgive me,\\s*|excuse me,\\s*|hey,\\s*|uh\\s+|oh,?\\s+|all the\\s+)since (?:i|it'?s)(?=[.?!,\\s]*$)", RegexOption.IGNORE_CASE)
+    private val SO_I_SAID_END_REGEX = Regex("^so i said([?!.…]*)$", RegexOption.IGNORE_CASE)
+    private val TUNING_EXAMS_REGEX = Regex("\\btuning exam(s?)\\b", RegexOption.IGNORE_CASE)
+    private val GUINEA_IN_REGEX = Regex("\\bguinea in\\b", RegexOption.IGNORE_CASE)
+    private val DUPLICATE_WORD_REGEX = Regex("\\b([a-zA-Z]{2,})\\s+\\1\\b(?!['’])", RegexOption.IGNORE_CASE)
+    private val ALLOWED_DUPLICATE_WORDS = setOf(
+        "ha", "no", "wait", "hey", "go", "yes", "oh", "yeah", "stop", "run", "very", "really", "that", "had",
+        "now", "there", "well", "bye", "okay", "sorry", "please", "come", "hurry", "fine", "right", "so", "far", "many",
+    )
     private val AUNT_OF_REGEX = Regex("\\b(incredible|huge|large|small|great|vast|certain|fair|good|tiny|massive|tremendous|enormous|right|same|whole|total) aunt of\\b", RegexOption.IGNORE_CASE)
     private val COMBAT_CONTEXT_REGEX = Regex("\\b(ball|stomach|attack|punch|kick|guard|dodge|block|left|right|head|body|feint|sword|blade)\\b", RegexOption.IGNORE_CASE)
     private val FAINTING_REGEX = Regex("\\bfainting\\b", RegexOption.IGNORE_CASE)

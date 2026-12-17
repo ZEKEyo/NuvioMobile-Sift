@@ -18,6 +18,10 @@ internal expect fun readSiftDiskUsage(): SiftDiskUsage
 
 internal expect fun clearSiftTempSubtitles(): Int
 
+internal expect fun siftAiProofreaderStatus(): String
+
+internal expect fun runSiftAiProofread(instructions: String, prompt: String): String?
+
 data class SiftStorageSnapshot(
     val parakeetBytes: Long = 0L,
     val compactBytes: Long = 0L,

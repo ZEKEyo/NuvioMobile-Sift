@@ -57,6 +57,10 @@ interface AudioSyncNativeBridge {
         sha256: String,
         progress: AudioSyncNativeDownloadProgress,
     ): String?
+
+    fun aiProofreaderStatus(): String
+
+    fun proofreadDubtitle(instructions: String, prompt: String): String?
 }
 
 object AudioSyncNativeRegistry {

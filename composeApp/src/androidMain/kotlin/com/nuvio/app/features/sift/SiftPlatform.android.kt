@@ -42,3 +42,7 @@ internal actual fun clearSiftTempSubtitles(): Int {
     }
     return removed
 }
+
+internal actual fun siftAiProofreaderStatus(): String = "unsupported"
+
+internal actual fun runSiftAiProofread(instructions: String, prompt: String): String? = null

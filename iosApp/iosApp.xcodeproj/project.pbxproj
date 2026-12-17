@@ -557,6 +557,8 @@
 					"$(inherited)",
 					"-framework",
 					SystemConfiguration,
+					"-weak_framework",
+					FoundationModels,
 					"-lresolv",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.nuvio.app.sift$(TEAM_ID)";
@@ -601,6 +603,8 @@
 					"$(inherited)",
 					"-framework",
 					SystemConfiguration,
+					"-weak_framework",
+					FoundationModels,
 					"-lresolv",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.nuvio.app.sift$(TEAM_ID)";

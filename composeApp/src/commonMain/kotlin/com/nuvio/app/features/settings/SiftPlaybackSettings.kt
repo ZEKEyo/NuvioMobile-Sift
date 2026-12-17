@@ -4,14 +4,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.features.audiosync.SubtitleSyncStatus
 import com.nuvio.app.features.audiosync.ensureAudioSyncInitialized
@@ -270,6 +277,44 @@ internal fun NuvioSiftSettingsPage(isTablet: Boolean) {
                     enabled = enabled && settings.dubtitles,
                     isTablet = isTablet,
                     onCheckedChange = SiftPreferencesRepository::setShareAiDubtitles,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                val lifecycleOwner = LocalLifecycleOwner.current
+                var proofreaderCode by remember {
+                    mutableStateOf(com.nuvio.app.features.sift.dubtitle.SiftAiProofreader.statusCode())
+                }
+                DisposableEffect(lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            proofreaderCode = com.nuvio.app.features.sift.dubtitle.SiftAiProofreader.statusCode()
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
+                LaunchedEffect(proofreaderCode) {
+                    if (proofreaderCode == "model_not_ready") {
+                        while (proofreaderCode == "model_not_ready") {
+                            delay(3_000L)
+                            proofreaderCode = com.nuvio.app.features.sift.dubtitle.SiftAiProofreader.statusCode()
+                        }
+                    }
+                }
+                val proofreaderDesc = when (proofreaderCode) {
+                    "available" -> "Ready (Apple Intelligence 3B on-device). Proofreads AI dubtitles 30–50 s ahead of playback using show cast & episode context — 100% free & offline."
+                    "apple_intelligence_disabled" -> "Turn on Apple Intelligence in iOS Settings to enable free on-device 3B AI dubtitle proofreading."
+                    "model_not_ready" -> "Apple Intelligence on-device model is still preparing in iOS Settings. Will activate automatically once ready."
+                    "device_not_eligible" -> "This device does not support Apple Intelligence. Uses Sift's fast rule-based anime refiner instead."
+                    "requires_ios26" -> "Requires iOS 26+ with Apple Intelligence. Uses Sift's fast rule-based anime refiner instead."
+                    else -> "Available on iOS 26+ Apple Intelligence devices. Uses Sift's fast rule-based anime refiner on this device."
+                }
+                SettingsSwitchRow(
+                    title = "On-device AI proofreader (Apple Intelligence)",
+                    description = proofreaderDesc,
+                    checked = settings.aiProofreader && proofreaderCode == "available",
+                    enabled = enabled && settings.dubtitles && proofreaderCode == "available",
+                    isTablet = isTablet,
+                    onCheckedChange = SiftPreferencesRepository::setAiProofreader,
                 )
                 SettingsGroupDivider(isTablet = isTablet)
                 val options = SiftPreferencesRepository.SUBTITLES_PER_ADDON_OPTIONS

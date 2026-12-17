@@ -7,6 +7,9 @@ import Libavutil
 import Libswresample
 import Network
 import SherpaOnnxC
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
 
 private let audioSyncSampleRate: Int32 = 16_000
 private let audioSyncNoTimestamp = Int64.min
@@ -26,6 +29,7 @@ final class AudioSyncNativeBridgeImpl: NSObject, AudioSyncNativeBridge {
     private let monitorQueue = DispatchQueue(label: "NuvioAudioSyncNetwork")
     private let pathLock = NSLock()
     private var unmetered = false
+    private let proofreadGate = ProofreadGate()
 
     override init() {
         super.init()
@@ -99,6 +103,109 @@ final class AudioSyncNativeBridgeImpl: NSObject, AudioSyncNativeBridge {
             sha256: sha256,
             progress: progress
         ).run()
+    }
+
+    func aiProofreaderStatus() -> String {
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            let model = SystemLanguageModel(
+                useCase: .general,
+                guardrails: .permissiveContentTransformations
+            )
+            switch model.availability {
+            case .available:
+                return "available"
+            case .unavailable(let reason):
+                switch reason {
+                case .deviceNotEligible:
+                    return "device_not_eligible"
+                case .appleIntelligenceNotEnabled:
+                    return "apple_intelligence_disabled"
+                case .modelNotReady:
+                    return "model_not_ready"
+                @unknown default:
+                    return "unavailable"
+                }
+            }
+        }
+        #endif
+        return "requires_ios26"
+    }
+
+    func proofreadDubtitle(instructions: String, prompt: String) -> String? {
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            let model = SystemLanguageModel(
+                useCase: .general,
+                guardrails: .permissiveContentTransformations
+            )
+            guard case .available = model.availability else { return nil }
+            guard proofreadGate.tryBegin() else { return nil }
+            let gate = proofreadGate
+            let box = ProofreadResultBox()
+            let semaphore = DispatchSemaphore(value: 0)
+            let task = Task.detached(priority: .utility) {
+                defer {
+                    gate.end()
+                    semaphore.signal()
+                }
+                do {
+                    try Task.checkCancellation()
+                    let session = LanguageModelSession(model: model, instructions: instructions)
+                    let options = GenerationOptions(temperature: 0.1, maximumResponseTokens: 140)
+                    let response = try await session.respond(to: prompt, options: options)
+                    if !Task.isCancelled {
+                        box.set(response.content)
+                    }
+                } catch {
+                    // Guardrail violation, cancellation, or busy model -> keep clean Parakeet line.
+                    box.set(nil)
+                }
+            }
+            if semaphore.wait(timeout: .now() + .milliseconds(4_500)) == .timedOut {
+                task.cancel()
+                return nil
+            }
+            return box.get()
+        }
+        #endif
+        return nil
+    }
+}
+
+private final class ProofreadGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var inFlight = false
+
+    func tryBegin() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if inFlight { return false }
+        inFlight = true
+        return true
+    }
+
+    func end() {
+        lock.lock()
+        inFlight = false
+        lock.unlock()
+    }
+}
+
+private final class ProofreadResultBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: String?
+
+    func set(_ newValue: String?) {
+        lock.lock()
+        value = newValue
+        lock.unlock()
+    }
+
+    func get() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
     }
 }
 

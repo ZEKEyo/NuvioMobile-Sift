@@ -270,4 +270,215 @@ class AutoDubtitleTest {
         val r4 = com.nuvio.app.features.sift.dubtitle.SiftSentenceRefiner.refine("As a Master of fact, where Are your manners, old Man?")
         assertEquals("As a matter of fact, where are your manners, old man?", r4)
     }
+
+    @Test
+    fun repairsAnimeSenseiJargonDoublePunctuationAndPrefixStutters() {
+        AutoDubtitle.active = true
+        AutoDubtitle.setReferenceCues(
+            listOf(
+                CleanCue(10_000_000L, 14_000_000L, "Guy Sensei! What about the Chunin exams and the strongest Genin?"),
+            ),
+            replaceExisting = true,
+        )
+        // Lowercase episode jargon ("sensei", "chunin", "genin") repairs Naruto Ep 22 mishearings!
+        val refiner = com.nuvio.app.features.sift.dubtitle.SiftSentenceRefiner
+        val jargon = setOf("sensei", "chunin", "genin")
+        assertEquals(
+            "And what about the Chunin exams?",
+            refiner.refine("And what about the tuning exams?", episodeJargon = jargon),
+        )
+        assertEquals(
+            "I am the best Genin here.",
+            refiner.refine("I am the best guinea in here.", episodeJargon = jargon),
+        )
+        assertEquals(
+            "Guy Sensei!",
+            refiner.refine("Guys and safe!", episodeJargon = jargon),
+        )
+        assertEquals(
+            "I am sorry, Sensei.",
+            refiner.refine("I am sorry, since it's.", episodeJargon = jargon),
+        )
+        assertEquals(
+            "Could that be his sensei?",
+            refiner.refine("Could that be isense?", episodeJargon = jargon),
+        )
+        assertEquals(
+            "Same super bowl haircut and even bushier eyebrows.",
+            refiner.refine("Same super Bowl haircut and even pushier eyebrows."),
+        )
+        assertEquals(
+            "Good eye.",
+            refiner.refine("Good aye."),
+        )
+        assertEquals(
+            "Next time I'll drive him to his knees.",
+            refiner.refine("Next time time I'll drive him to his knees."),
+        )
+        // Comma-separated natural repeats, emphasis words, and proper names must stay intact!
+        assertEquals("Now, now, calm down.", refiner.refine("Now, now, calm down."))
+        assertEquals("There, there.", refiner.refine("There, there."))
+        assertEquals("Well, well, well.", refiner.refine("Well, well, well."))
+        assertEquals("Bye bye!", refiner.refine("Bye bye!"))
+        assertEquals(
+            "Sasuke, Sasuke, wake up!",
+            refiner.refine("Sasuke, Sasuke, wake up!", allowedProperNounsLower = setOf("sasuke")),
+        )
+
+        // Trailing comma + period must never emit "drops,." and prefix stutter "Kakai Kakashi" collapses cleanly.
+        val words = listOf(
+            HeardWord(20_000_000L, 20_200_000L, "This"),
+            HeardWord(20_250_000L, 20_450_000L, "is"),
+            HeardWord(20_500_000L, 20_750_000L, "Kakai"),
+            HeardWord(20_800_000L, 21_200_000L, "Kakashi"),
+            HeardWord(21_250_000L, 21_600_000L, "drops,"),
+        )
+        AutoDubtitle.update(words, playheadUs = 20_400_000L, coveredUntilUs = 30_000_000L)
+        assertEquals("This is Kakashi drops.", AutoDubtitle.line.value)
+
+        // Plurals/possessives ("Hokage Hokages", "Naruto Naruto's") and punctuated repeats ("Now, now") survive sanitizeHeardWords!
+        val preservedWords = listOf(
+            HeardWord(30_000_000L, 30_200_000L, "Now,"),
+            HeardWord(30_250_000L, 30_450_000L, "now,"),
+            HeardWord(30_500_000L, 30_750_000L, "Hokage"),
+            HeardWord(30_800_000L, 31_100_000L, "Hokages"),
+            HeardWord(31_150_000L, 31_400_000L, "and"),
+            HeardWord(31_450_000L, 31_700_000L, "Naruto"),
+            HeardWord(31_750_000L, 32_100_000L, "Naruto's."),
+        )
+        AutoDubtitle.update(preservedWords, playheadUs = 30_300_000L, coveredUntilUs = 40_000_000L)
+        assertEquals("Now, now, Hokage Hokages and Naruto Naruto's.", AutoDubtitle.line.value?.replace('\n', ' '))
+
+        // Two-speaker cue with trailing comma on speaker 1 must never emit "- Wait,."!
+        AutoDubtitle.setReferenceCues(
+            listOf(
+                CleanCue(40_000_000L, 43_000_000L, "- Wait.\n- What?"),
+            ),
+            replaceExisting = true,
+        )
+        val twoSpeakerCue = AutoDubtitle.formatCue(
+            words = listOf(
+                HeardWord(40_000_000L, 40_300_000L, "wait,"),
+                HeardWord(40_350_000L, 40_600_000L, "hold"),
+                HeardWord(41_000_000L, 41_300_000L, "what"),
+                HeardWord(41_350_000L, 41_700_000L, "now"),
+            ),
+            startUs = 40_000_000L,
+            endUs = 41_700_000L,
+        )
+        assertTrue(!twoSpeakerCue.contains(",."), "Two-speaker cue must not emit double punctuation: $twoSpeakerCue")
+
+        // Secondary reference track with lowercase jargon but no new proper nouns still merges jargon.
+        AutoDubtitle.setReferenceCues(
+            listOf(
+                CleanCue(1_000_000L, 2_000_000L, "Hello there."),
+                CleanCue(3_000_000L, 4_000_000L, "How are you?"),
+            ),
+            replaceExisting = true,
+        )
+        AutoDubtitle.setReferenceCues(
+            listOf(
+                CleanCue(1_000_000L, 2_000_000L, "the chunin exam begins soon"),
+            ),
+            replaceExisting = false,
+        )
+        val mergedJargonCue = AutoDubtitle.formatCue(
+            words = listOf(
+                HeardWord(50_000_000L, 50_300_000L, "about"),
+                HeardWord(50_350_000L, 50_600_000L, "the"),
+                HeardWord(50_650_000L, 50_950_000L, "tuning"),
+                HeardWord(51_000_000L, 51_400_000L, "exams?"),
+            ),
+            startUs = 50_000_000L,
+            endUs = 51_400_000L,
+        )
+        assertEquals("About the Chunin exams?", mergedJargonCue)
+    }
+
+    @Test
+    fun aiProofreaderValidatorAcceptsCleanEditsAndRejectsRefusalsOrHallucinations() {
+        val validator = com.nuvio.app.features.sift.dubtitle.SiftAiProofreader
+        assertEquals(
+            "And what about the Chunin exams?",
+            validator.validateProposal("And what about the tuning exams?", "\"And what about the Chunin exams?\""),
+        )
+        assertEquals(
+            "Guy Sensei!",
+            validator.validateProposal("Guys and safe!", "Corrected: Guy Sensei!"),
+        )
+        assertEquals(
+            "Good eye.",
+            validator.validateProposal("Good aye.", "Good eye."),
+        )
+        assertEquals(
+            "Sure, I'll go!",
+            validator.validateProposal("Sure, I'll go.", "Sure, I'll go!"),
+        )
+        assertNull(
+            validator.validateProposal("I will crush you.", "I cannot assist with violent content."),
+        )
+        assertNull(
+            validator.validateProposal(
+                "He's way too powerful for us, Gon.",
+                "He's way stronger than us, Gon.",
+            ),
+        )
+        assertNull(
+            validator.validateProposal(
+                "That's the thing I was talking about.",
+                "This is the thing he was thinking of.",
+            ),
+        )
+        assertNull(
+            validator.validateProposal(
+                "I'll never forgive you for this!",
+                "I will not forgive you for that!",
+            ),
+        )
+        assertNull(
+            validator.validateProposal("Good aye.", "Very good, sir!"),
+        )
+        assertNull(
+            validator.validateProposal(
+                "He's way too powerful for us, Gon.",
+                "Completely unrelated fabricated sentence about space rockets and bananas.",
+            ),
+        )
+        // Two-speaker cues must be skipped so dash layout is never flattened.
+        assertTrue(!validator.shouldProofread("- Wait. - What?"))
+
+        // Atomic epoch check: stale epoch is rejected, current epoch with matching original succeeds.
+        AutoDubtitle.clearTranscript()
+        AutoDubtitle.clearReference()
+        AutoDubtitle.active = true
+        val words = listOf(
+            HeardWord(60_000_000L, 60_250_000L, "What"),
+            HeardWord(60_300_000L, 60_550_000L, "about"),
+            HeardWord(60_600_000L, 60_800_000L, "the"),
+            HeardWord(60_850_000L, 61_200_000L, "tuning"),
+            HeardWord(61_250_000L, 61_600_000L, "exams?"),
+        )
+        AutoDubtitle.update(words, playheadUs = 10_000_000L, coveredUntilUs = 70_000_000L)
+        val epoch = AutoDubtitle.currentSessionEpoch()
+        assertTrue(
+            !AutoDubtitle.applyProofreadResult(
+                epoch = epoch - 1,
+                startUs = 60_000_000L,
+                endUs = 61_600_000L,
+                expectedOriginalFlat = "What about the tuning exams?",
+                improvedText = "What about the Chunin exams?",
+            ),
+        )
+        assertTrue(
+            AutoDubtitle.applyProofreadResult(
+                epoch = epoch,
+                startUs = 60_000_000L,
+                endUs = 61_600_000L,
+                expectedOriginalFlat = "What about the tuning exams?",
+                improvedText = "What about the Chunin exams?",
+            ),
+        )
+        AutoDubtitle.update(words, playheadUs = 60_300_000L, coveredUntilUs = 70_000_000L)
+        assertEquals("What about the Chunin exams?", AutoDubtitle.line.value)
+    }
 }

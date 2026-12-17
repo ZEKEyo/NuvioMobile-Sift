@@ -1,5 +1,6 @@
 package com.nuvio.app.features.sift
 
+import com.nuvio.app.features.audiosync.AudioSyncNativeRegistry
 import com.nuvio.app.features.audiosync.IosAsrModel
 import kotlinx.cinterop.ExperimentalForeignApi
 import platform.Foundation.NSCachesDirectory
@@ -61,3 +62,9 @@ internal actual fun clearSiftTempSubtitles(): Int {
     }
     return removed
 }
+
+internal actual fun siftAiProofreaderStatus(): String =
+    AudioSyncNativeRegistry.bridge?.aiProofreaderStatus() ?: "unavailable"
+
+internal actual fun runSiftAiProofread(instructions: String, prompt: String): String? =
+    AudioSyncNativeRegistry.bridge?.proofreadDubtitle(instructions, prompt)

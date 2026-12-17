@@ -63,7 +63,8 @@ object SiftDiagnostics {
                     "speechModelReady=${isSiftSpeechModelReady()}, activeModel=${model.activeModelName}, " +
                     "autoDubActive=${com.nuvio.app.features.sift.dubtitle.AutoDubtitle.active}, " +
                     "autoDubRef=${com.nuvio.app.features.sift.dubtitle.AutoDubtitle.hasReference()}, " +
-                    "autoDubCues=${com.nuvio.app.features.sift.dubtitle.AutoDubtitle.recordedCueCount()}",
+                    "autoDubCues=${com.nuvio.app.features.sift.dubtitle.AutoDubtitle.recordedCueCount()}, " +
+                    "aiProofreader=${com.nuvio.app.features.sift.dubtitle.SiftAiProofreader.statusSummary()}",
             )
             if (storage != null) {
                 appendLine(
