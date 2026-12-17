@@ -818,6 +818,20 @@ internal fun PlayerSeekBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TimePill(text = formatPlaybackTime(displayedPositionMs), fontSize = metrics.timeSize)
+            val endsAt = remember(displayedPositionMs, durationMs) {
+                val remaining = (durationMs - displayedPositionMs).coerceAtLeast(0L)
+                if (durationMs > 0L && remaining > 60_000L && com.nuvio.app.features.sift.SiftPreferencesRepository.showFinishTime.value) {
+                    com.nuvio.app.features.sift.siftFormatEndsAt(
+                        positionMs = displayedPositionMs,
+                        durationMs = durationMs,
+                        playbackSpeed = 1f,
+                        nowEpochMs = com.nuvio.app.features.watchprogress.WatchProgressClock.nowEpochMs(),
+                    )
+                } else null
+            }
+            if (endsAt != null) {
+                TimePill(text = endsAt, fontSize = metrics.timeSize)
+            }
             TimePill(text = formatPlaybackTime(durationMs), fontSize = metrics.timeSize)
         }
     }

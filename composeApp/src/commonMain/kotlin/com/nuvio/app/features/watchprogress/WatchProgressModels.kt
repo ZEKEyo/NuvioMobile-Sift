@@ -253,7 +253,7 @@ data class ContinueWatchingPreferencesUiState(
     val dismissedNextUpKeys: Set<String> = emptySet(),
     val showResumePromptOnLaunch: Boolean = true,
     val sortMode: ContinueWatchingSortMode = ContinueWatchingSortMode.DEFAULT,
-    val clickAction: ContinueWatchingClickAction = ContinueWatchingClickAction.STREAM,
+    val clickAction: ContinueWatchingClickAction = ContinueWatchingClickAction.DETAILS,
 )
 
 internal fun nextUpDismissKey(

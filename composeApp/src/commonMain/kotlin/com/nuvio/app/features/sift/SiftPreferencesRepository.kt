@@ -31,6 +31,15 @@ data class SiftSettingsSnapshot(
     val mpvDemuxerMaxBytesMb: Int = 160,
     val mpvDemuxerMaxBackBytesMb: Int = 80,
     val mpvReadaheadSecs: Int = 80,
+    val sceneSkipEnabled: Boolean = false,
+    val sceneSkipAction: String = "prompt",
+    val sceneSkipSubtitleClues: Boolean = true,
+    val sceneSkipCommunity: Boolean = true,
+    val sceneSkipAiSummary: Boolean = true,
+    val sceneSkipVisualExperimental: Boolean = false,
+    val showFinishTime: Boolean = true,
+    val deadLinkSkip: Boolean = true,
+    val seekThumbnails: Boolean = true,
 ) {
     /** True when profanity censoring should be active for the current item. */
     fun effectiveRemoveProfanity(isAnime: Boolean): Boolean =
@@ -87,6 +96,15 @@ object SiftPreferencesRepository {
     const val MPV_DEMUXER_MAX_BYTES_MB_KEY = "sift_mpv_demuxer_max_bytes_mb"
     const val MPV_DEMUXER_MAX_BACK_BYTES_MB_KEY = "sift_mpv_demuxer_max_back_bytes_mb"
     const val MPV_READAHEAD_SECS_KEY = "sift_mpv_readahead_secs"
+    const val SCENE_SKIP_ENABLED_KEY = "sift_scene_skip_enabled"
+    const val SCENE_SKIP_ACTION_KEY = "sift_scene_skip_action"
+    const val SCENE_SKIP_SUBTITLE_CLUES_KEY = "sift_scene_skip_subtitle_clues"
+    const val SCENE_SKIP_COMMUNITY_KEY = "sift_scene_skip_community"
+    const val SCENE_SKIP_AI_SUMMARY_KEY = "sift_scene_skip_ai_summary"
+    const val SCENE_SKIP_VISUAL_EXPERIMENTAL_KEY = "sift_scene_skip_visual_experimental"
+    const val SHOW_FINISH_TIME_KEY = "sift_show_finish_time"
+    const val DEAD_LINK_SKIP_KEY = "sift_dead_link_skip"
+    const val SEEK_THUMBNAILS_KEY = "sift_seek_thumbnails"
 
     val SUBTITLES_PER_ADDON_OPTIONS = listOf(1, 2, 3, 5, 10, 0)
     val PARALLEL_CHUNK_SIZE_KB_OPTIONS = listOf(512, 1024, 2048, 4096, 8192, 16384)
@@ -164,6 +182,33 @@ object SiftPreferencesRepository {
     private val _mpvReadaheadSecs = MutableStateFlow(80)
     val mpvReadaheadSecs: StateFlow<Int> = _mpvReadaheadSecs.asStateFlow()
 
+    private val _sceneSkipEnabled = MutableStateFlow(false)
+    val sceneSkipEnabled: StateFlow<Boolean> = _sceneSkipEnabled.asStateFlow()
+
+    private val _sceneSkipAction = MutableStateFlow("prompt")
+    val sceneSkipAction: StateFlow<String> = _sceneSkipAction.asStateFlow()
+
+    private val _sceneSkipSubtitleClues = MutableStateFlow(true)
+    val sceneSkipSubtitleClues: StateFlow<Boolean> = _sceneSkipSubtitleClues.asStateFlow()
+
+    private val _sceneSkipCommunity = MutableStateFlow(true)
+    val sceneSkipCommunity: StateFlow<Boolean> = _sceneSkipCommunity.asStateFlow()
+
+    private val _sceneSkipAiSummary = MutableStateFlow(true)
+    val sceneSkipAiSummary: StateFlow<Boolean> = _sceneSkipAiSummary.asStateFlow()
+
+    private val _sceneSkipVisualExperimental = MutableStateFlow(false)
+    val sceneSkipVisualExperimental: StateFlow<Boolean> = _sceneSkipVisualExperimental.asStateFlow()
+
+    private val _showFinishTime = MutableStateFlow(true)
+    val showFinishTime: StateFlow<Boolean> = _showFinishTime.asStateFlow()
+
+    private val _deadLinkSkip = MutableStateFlow(true)
+    val deadLinkSkip: StateFlow<Boolean> = _deadLinkSkip.asStateFlow()
+
+    private val _seekThumbnails = MutableStateFlow(true)
+    val seekThumbnails: StateFlow<Boolean> = _seekThumbnails.asStateFlow()
+
     private val _settings = MutableStateFlow(SiftSettingsSnapshot())
     val settings: StateFlow<SiftSettingsSnapshot> = _settings.asStateFlow()
 
@@ -219,6 +264,16 @@ object SiftPreferencesRepository {
         _mpvDemuxerMaxBytesMb.value = loadString?.invoke(MPV_DEMUXER_MAX_BYTES_MB_KEY)?.toIntOrNull()?.coerceIn(32, 512) ?: 160
         _mpvDemuxerMaxBackBytesMb.value = loadString?.invoke(MPV_DEMUXER_MAX_BACK_BYTES_MB_KEY)?.toIntOrNull()?.coerceIn(16, 256) ?: 80
         _mpvReadaheadSecs.value = loadString?.invoke(MPV_READAHEAD_SECS_KEY)?.toIntOrNull()?.coerceIn(10, 300) ?: 80
+        _sceneSkipEnabled.value = load?.invoke(SCENE_SKIP_ENABLED_KEY) ?: false
+        _sceneSkipAction.value = loadString?.invoke(SCENE_SKIP_ACTION_KEY)
+            ?.takeIf { it in setOf("prompt", "auto_skip", "hide_mute") } ?: "prompt"
+        _sceneSkipSubtitleClues.value = load?.invoke(SCENE_SKIP_SUBTITLE_CLUES_KEY) ?: true
+        _sceneSkipCommunity.value = load?.invoke(SCENE_SKIP_COMMUNITY_KEY) ?: true
+        _sceneSkipAiSummary.value = load?.invoke(SCENE_SKIP_AI_SUMMARY_KEY) ?: true
+        _sceneSkipVisualExperimental.value = load?.invoke(SCENE_SKIP_VISUAL_EXPERIMENTAL_KEY) ?: false
+        _showFinishTime.value = load?.invoke(SHOW_FINISH_TIME_KEY) ?: true
+        _deadLinkSkip.value = load?.invoke(DEAD_LINK_SKIP_KEY) ?: true
+        _seekThumbnails.value = load?.invoke(SEEK_THUMBNAILS_KEY) ?: true
         loadedProfileId = profileId
         publishSnapshot()
     }
@@ -247,6 +302,22 @@ object SiftPreferencesRepository {
     fun setMpvDemuxerMaxBytesMb(mb: Int) = updateInt(_mpvDemuxerMaxBytesMb, MPV_DEMUXER_MAX_BYTES_MB_KEY, mb.coerceIn(32, 512))
     fun setMpvDemuxerMaxBackBytesMb(mb: Int) = updateInt(_mpvDemuxerMaxBackBytesMb, MPV_DEMUXER_MAX_BACK_BYTES_MB_KEY, mb.coerceIn(16, 256))
     fun setMpvReadaheadSecs(secs: Int) = updateInt(_mpvReadaheadSecs, MPV_READAHEAD_SECS_KEY, secs.coerceIn(10, 300))
+    fun setSceneSkipEnabled(enabled: Boolean) = update(_sceneSkipEnabled, SCENE_SKIP_ENABLED_KEY, enabled)
+    fun setSceneSkipSubtitleClues(enabled: Boolean) = update(_sceneSkipSubtitleClues, SCENE_SKIP_SUBTITLE_CLUES_KEY, enabled)
+    fun setSceneSkipCommunity(enabled: Boolean) = update(_sceneSkipCommunity, SCENE_SKIP_COMMUNITY_KEY, enabled)
+    fun setSceneSkipAiSummary(enabled: Boolean) = update(_sceneSkipAiSummary, SCENE_SKIP_AI_SUMMARY_KEY, enabled)
+    fun setSceneSkipVisualExperimental(enabled: Boolean) = update(_sceneSkipVisualExperimental, SCENE_SKIP_VISUAL_EXPERIMENTAL_KEY, enabled)
+    fun setShowFinishTime(enabled: Boolean) = update(_showFinishTime, SHOW_FINISH_TIME_KEY, enabled)
+    fun setDeadLinkSkip(enabled: Boolean) = update(_deadLinkSkip, DEAD_LINK_SKIP_KEY, enabled)
+    fun setSeekThumbnails(enabled: Boolean) = update(_seekThumbnails, SEEK_THUMBNAILS_KEY, enabled)
+    fun setSceneSkipAction(action: String) {
+        val valid = action.takeIf { it in setOf("prompt", "auto_skip", "hide_mute") } ?: "prompt"
+        ensureLoaded()
+        if (_sceneSkipAction.value == valid) return
+        _sceneSkipAction.value = valid
+        saveString?.invoke(SCENE_SKIP_ACTION_KEY, valid)
+        publishSnapshot()
+    }
 
     fun resetBufferAndNetworkDefaults() {
         setMpvCacheEnabled(true)
@@ -329,6 +400,15 @@ object SiftPreferencesRepository {
             mpvDemuxerMaxBytesMb = _mpvDemuxerMaxBytesMb.value,
             mpvDemuxerMaxBackBytesMb = _mpvDemuxerMaxBackBytesMb.value,
             mpvReadaheadSecs = _mpvReadaheadSecs.value,
+            sceneSkipEnabled = _sceneSkipEnabled.value,
+            sceneSkipAction = _sceneSkipAction.value,
+            sceneSkipSubtitleClues = _sceneSkipSubtitleClues.value,
+            sceneSkipCommunity = _sceneSkipCommunity.value,
+            sceneSkipAiSummary = _sceneSkipAiSummary.value,
+            sceneSkipVisualExperimental = _sceneSkipVisualExperimental.value,
+            showFinishTime = _showFinishTime.value,
+            deadLinkSkip = _deadLinkSkip.value,
+            seekThumbnails = _seekThumbnails.value,
         )
     }
 

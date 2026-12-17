@@ -130,6 +130,10 @@ internal fun PlayerScreenRuntime.BindAutoSyncRuntimeEffects() {
             com.nuvio.app.features.sift.dubtitle.AutoDubtitle.active = false
             com.nuvio.app.features.sift.dubtitle.AutoDubtitle.clearReference()
         }
+        com.nuvio.app.features.sift.SiftSceneSkip.prepareForContent(
+            contentKey = id,
+            fetchCommunity = com.nuvio.app.features.sift.SiftPreferencesRepository.settings.value.sceneSkipCommunity,
+        )
         SiftLastUsed.currentShowKey = LastUsedMatcher.showKey(id)
         DubtitleStatus.currentContentKey = id
         DubtitleStatus.showTitle = playerMeta?.name?.takeIf { it.isNotBlank() } ?: activeStreamTitle.takeIf { it.isNotBlank() }

@@ -259,6 +259,44 @@ actual fun PlatformPlayerSurface(
         }
     }
 
+    // Experimental iOS visual look-ahead scanner for Flagship #3 (off by default, low-power keyframe only).
+    LaunchedEffect(sourceUrl, sanitizedSourceHeaders, siftSettings.sceneSkipEnabled, siftSettings.sceneSkipVisualExperimental) {
+        if (!siftSettings.sceneSkipEnabled || !siftSettings.sceneSkipVisualExperimental) return@LaunchedEffect
+        val native = AudioSyncNativeRegistry.bridge ?: return@LaunchedEffect
+        if (!(sourceUrl.startsWith("http://", ignoreCase = true) || sourceUrl.startsWith("https://", ignoreCase = true))) {
+            return@LaunchedEffect
+        }
+        var lastScannedUntilMs = -1L
+        while (isActive) {
+            delay(6_000L)
+            if (!bridge.getIsPlaying() || bridge.getIsOpening()) continue
+            val posMs = bridge.getPositionMs().coerceAtLeast(0L)
+            val durMs = bridge.getDurationMs()
+            if (durMs > 0L && posMs + 15_000L >= durMs) continue
+            val winStart = maxOf(posMs + 15_000L, lastScannedUntilMs)
+            val winEnd = (posMs + 38_000L).let { if (durMs > 0L) minOf(it, durMs) else it }
+            if (winEnd - winStart < 8_000L) continue
+            val hit = withContext(Dispatchers.Default) {
+                runCatching {
+                    native.scanVisualSceneAhead(
+                        url = sourceUrl,
+                        headers = sanitizedSourceHeaders,
+                        startMs = winStart,
+                        endMs = winEnd,
+                    )
+                }.getOrNull()
+            }
+            lastScannedUntilMs = winEnd
+            if (hit != null) {
+                com.nuvio.app.features.sift.SiftSceneSkip.addVisualDetection(
+                    startMs = hit.startMs,
+                    endMs = hit.endMs,
+                    confidence = hit.confidence,
+                )
+            }
+        }
+    }
+
     fun triggerHeadStartIfEnabled(targetPosUs: Long, jumpDeltaMs: Long) {
         // Never hold/pause playback for short ±10 s skips or when Sift already transcribed ahead.
         if (abs(jumpDeltaMs) <= 20_000L) return
@@ -518,6 +556,10 @@ actual fun PlatformPlayerSurface(
                             val parsedCues = withContext(Dispatchers.Default) { CleanCue.parse(body) }
                             if (isActive && parsedCues.isNotEmpty()) {
                                 com.nuvio.app.features.sift.dubtitle.AutoDubtitle.setReferenceCues(parsedCues)
+                                com.nuvio.app.features.sift.SiftSceneSkip.setSubtitleCues(
+                                    cues = parsedCues,
+                                    detectClues = latestSiftSettings.value.sceneSkipSubtitleClues,
+                                )
                                 if (wantCensor) {
                                     siftEngine.setCues(parsedCues)
                                     siftAudioListener?.onSeek(bridge.getPositionMs().coerceAtLeast(0L) * 1_000L)
@@ -752,9 +794,11 @@ actual fun PlatformPlayerSurface(
 
     // Live visible-line mute hook: uses SiftEngine word-exact placement for built-in subtitles
     // when speech listening is active, and falls back to whole-line mute when unplaced or offline.
-    LaunchedEffect(bridge, siftEngine, subtitleText, removeProfanity, muteSwears, siftSettings.listenToAudio, speechModel.downloaded) {
+    val sceneSkipState by com.nuvio.app.features.sift.SiftSceneSkip.state.collectAsStateWithLifecycle()
+    LaunchedEffect(bridge, siftEngine, subtitleText, removeProfanity, muteSwears, siftSettings.listenToAudio, speechModel.downloaded, sceneSkipState.muteAudio) {
+        val sceneHideMute = sceneSkipState.muteAudio
         if (!removeProfanity || !muteSwears) {
-            bridge.setSiftMuted(false)
+            bridge.setSiftMuted(sceneHideMute)
             return@LaunchedEffect
         }
         val posUs = bridge.getPositionMs().coerceAtLeast(0L) * 1_000L
@@ -763,14 +807,14 @@ actual fun PlatformPlayerSurface(
             val fallback = !siftEngine.isListening() &&
                 siftEngine.schedule.isEmpty &&
                 SiftMute.shouldMute(subtitleText, SiftPreferencesRepository.matcher())
-            bridge.setSiftMuted(fallback)
+            bridge.setSiftMuted(fallback || sceneHideMute)
         } else {
             val beforeVersion = siftEngine.schedule.version
             val muteWholeLine = siftEngine.onVisibleLine(subtitleText, posUs)
             if (siftEngine.schedule.version != beforeVersion) {
                 bridge.setSiftMuteSchedule(siftEngine.schedule.snapshotRangesMs().toList())
             }
-            bridge.setSiftMuted(muteWholeLine)
+            bridge.setSiftMuted(muteWholeLine || sceneHideMute)
         }
     }
 

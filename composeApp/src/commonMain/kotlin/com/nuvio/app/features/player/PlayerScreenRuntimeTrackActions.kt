@@ -39,7 +39,9 @@ internal val PlayerScreenRuntime.selectedAddonSubtitle: AddonSubtitle?
     get() {
         val selectedId = selectedAddonSubtitleId ?: return null
         if (com.nuvio.app.features.sift.dubtitle.AutoDubtitle.ADDON_SUBTITLE.matchesSelection(selectedId)) {
-            return com.nuvio.app.features.sift.dubtitle.AutoDubtitle.ADDON_SUBTITLE
+            return com.nuvio.app.features.sift.dubtitle.AutoDubtitle.addonSubtitle(
+                com.nuvio.app.features.sift.dubtitle.DubtitleStatus.isAnimeContent,
+            )
         }
         return addonSubtitles.findSelectedAddon(selectedId)
             ?: visibleAddonSubtitles.findSelectedAddon(selectedId)

@@ -22,6 +22,28 @@ internal expect fun siftAiProofreaderStatus(): String
 
 internal expect fun runSiftAiProofread(instructions: String, prompt: String): String?
 
+internal expect fun siftFormatLocalClock(epochMs: Long): String
+
+internal expect fun siftGrabSeekThumbnailJpeg(
+    url: String,
+    headers: Map<String, String>,
+    positionMs: Long,
+): ByteArray?
+
+/** Formats a live finish time ("Ends 9:42 PM") from remaining duration & playback speed. */
+internal fun siftFormatEndsAt(
+    positionMs: Long,
+    durationMs: Long,
+    playbackSpeed: Float,
+    nowEpochMs: Long,
+): String? {
+    if (durationMs <= 0L) return null
+    val speed = if (playbackSpeed > 0.1f && playbackSpeed <= 8f) playbackSpeed else 1f
+    val remainingMs = ((durationMs - positionMs).coerceAtLeast(0L) / speed).toLong()
+    val clock = siftFormatLocalClock(nowEpochMs + remainingMs).trim()
+    return if (clock.isNotEmpty()) "Ends $clock" else null
+}
+
 data class SiftStorageSnapshot(
     val parakeetBytes: Long = 0L,
     val compactBytes: Long = 0L,

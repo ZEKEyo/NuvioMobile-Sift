@@ -117,13 +117,22 @@ internal fun PlayerScreenRuntime.tryNextUsenetReleaseAfterError(message: String?
 internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(message: String?): Boolean {
     if (sourceFallbackJob?.isActive == true) return true
     val settings = playerSettingsUiState
-    if (!settings.streamAutoPlayFallbackActive) return false
+    val siftDeadLinkSkip = com.nuvio.app.features.sift.SiftPreferencesRepository.settings.value.deadLinkSkip
+    if (!settings.streamAutoPlayFallbackActive && !siftDeadLinkSkip) return false
     if (!isIos && settings.autoSwitchPlaybackEngineOnError) return false
     if (initialLoadCompleted) return false
     val failedUrl = activeSourceUrl
-    if (failedUrl.isBlank() || failedUrl != autoSelectedSourceUrl) return false
-    if (sourceFallbackAttempts >= settings.streamAutoPlayFallbackMaxSources) return false
+    if (failedUrl.isBlank()) return false
+    if (!siftDeadLinkSkip && failedUrl != autoSelectedSourceUrl) return false
+    val maxAttempts = settings.streamAutoPlayFallbackMaxSources.coerceAtLeast(if (siftDeadLinkSkip) 3 else 0)
+    if (sourceFallbackAttempts >= maxAttempts) return false
     val videoId = activeVideoId ?: return false
+
+    if (siftDeadLinkSkip) {
+        com.nuvio.app.core.ui.NuvioToastController.show(
+            "Source failed — trying next link (${sourceFallbackAttempts + 1}/$maxAttempts)",
+        )
+    }
 
     activeStream?.playerSourceIdentityKey()?.let(sourceFallbackTriedKeys::add)
     val failedInfoHash = activeStream?.p2pInfoHash ?: currentStreamInfoHash

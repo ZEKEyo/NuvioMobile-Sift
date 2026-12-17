@@ -343,6 +343,71 @@ internal fun NuvioSiftSettingsPage(isTablet: Boolean) {
             }
         }
 
+        // 3b. Scene Skipping (Adult Content — Flagship #3)
+        SettingsSection(title = "Scene Skipping (Adult Content)", isTablet = isTablet) {
+            SettingsGroup(isTablet = isTablet) {
+                SettingsSwitchRow(
+                    title = "Filter adult & nudity scenes",
+                    description = "Skips or hides nudity and sex scenes using community timestamps, subtitle SDH clues, and your own in-player scene flags.",
+                    checked = settings.sceneSkipEnabled,
+                    enabled = enabled,
+                    isTablet = isTablet,
+                    onCheckedChange = SiftPreferencesRepository::setSceneSkipEnabled,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                val actionOptions = com.nuvio.app.features.sift.SceneSkipAction.entries
+                val currentAction = com.nuvio.app.features.sift.SceneSkipAction.fromId(settings.sceneSkipAction)
+                SettingsNavigationRow(
+                    title = "When an adult scene starts",
+                    description = "Choose between an on-screen Skip/Hide/Show prompt, automatic skipping with a missed-dialogue summary, or a dark muted shield.",
+                    enabled = enabled && settings.sceneSkipEnabled,
+                    isTablet = isTablet,
+                    trailingContent = { ValueBox(text = currentAction.label) },
+                    onClick = {
+                        val idx = actionOptions.indexOf(currentAction)
+                        val next = actionOptions[(idx + 1) % actionOptions.size]
+                        SiftPreferencesRepository.setSceneSkipAction(next.id)
+                    },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = "Detect from subtitle clues (SDH)",
+                    description = "Scans loaded subtitles for adult audio cues ([moaning], etc.) while ignoring combat or injury scenes.",
+                    checked = settings.sceneSkipSubtitleClues,
+                    enabled = enabled && settings.sceneSkipEnabled,
+                    isTablet = isTablet,
+                    onCheckedChange = SiftPreferencesRepository::setSceneSkipSubtitleClues,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = "Community scene timestamps",
+                    description = "Fetches and shares scene timestamps via the free Sift community hub so flagged scenes sync across your devices.",
+                    checked = settings.sceneSkipCommunity,
+                    enabled = enabled && settings.sceneSkipEnabled,
+                    isTablet = isTablet,
+                    onCheckedChange = SiftPreferencesRepository::setSceneSkipCommunity,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = "AI summary of missed dialogue",
+                    description = "Uses free on-device Apple Intelligence (iOS 26+) to summarize plot-relevant dialogue from skipped scenes in 1–2 family-friendly sentences.",
+                    checked = settings.sceneSkipAiSummary,
+                    enabled = enabled && settings.sceneSkipEnabled,
+                    isTablet = isTablet,
+                    onCheckedChange = SiftPreferencesRepository::setSceneSkipAiSummary,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = "Experimental: Visual nudity scan (iPhone)",
+                    description = "Samples frames 15–25 s ahead on iPhone using low-power skin/silhouette heuristics. Throttled for battery & thermal safety; experimental.",
+                    checked = settings.sceneSkipVisualExperimental,
+                    enabled = enabled && settings.sceneSkipEnabled,
+                    isTablet = isTablet,
+                    onCheckedChange = SiftPreferencesRepository::setSceneSkipVisualExperimental,
+                )
+            }
+        }
+
         // 4. Sources & Memory
         SettingsSection(title = "Sources & Memory", isTablet = isTablet) {
             SettingsGroup(isTablet = isTablet) {
@@ -362,6 +427,33 @@ internal fun NuvioSiftSettingsPage(isTablet: Boolean) {
                     enabled = enabled,
                     isTablet = isTablet,
                     onCheckedChange = SiftPreferencesRepository::setLastUsed,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = "Finish time overlay",
+                    description = "Shows when the movie or episode will finish (e.g. Ends 9:42 PM) adjusted for playback speed.",
+                    checked = settings.showFinishTime,
+                    enabled = enabled,
+                    isTablet = isTablet,
+                    onCheckedChange = SiftPreferencesRepository::setShowFinishTime,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = "Seek-bar preview thumbnails",
+                    description = "Shows a live preview frame and time delta while scrubbing the timeline.",
+                    checked = settings.seekThumbnails,
+                    enabled = enabled,
+                    isTablet = isTablet,
+                    onCheckedChange = SiftPreferencesRepository::setSeekThumbnails,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = "Auto-skip dead links",
+                    description = "Automatically switches to the next working source if a manually picked or auto-selected link fails to open.",
+                    checked = settings.deadLinkSkip,
+                    enabled = enabled,
+                    isTablet = isTablet,
+                    onCheckedChange = SiftPreferencesRepository::setDeadLinkSkip,
                 )
             }
         }
@@ -468,7 +560,49 @@ internal fun NuvioSiftSettingsPage(isTablet: Boolean) {
             }
         }
 
-        // 6. Diagnostics
+        // 6. Phone ↔ TV Companion & Remote
+        SettingsSection(title = "TV Companion & Remote", isTablet = isTablet) {
+            val companionState by com.nuvio.app.features.sift.SiftTvCompanionClient.uiState.collectAsStateWithLifecycle()
+            SettingsGroup(isTablet = isTablet) {
+                SettingsNavigationRow(
+                    title = if (companionState.isConnected) {
+                        "Connected: ${companionState.status?.deviceName ?: "Nuvio TV"}"
+                    } else {
+                        "Connect to Nuvio TV"
+                    },
+                    description = if (companionState.isConnected) {
+                        "Browse independently while controlling what's playing on TV (${companionState.connectedAddress})."
+                    } else {
+                        "Enter your TV box's Wi-Fi IP (shown in Nuvio TV → Sift Settings) for the live Now Playing drawer and D-pad TV remote."
+                    },
+                    enabled = true,
+                    isTablet = isTablet,
+                    trailingContent = {
+                        ValueBox(text = if (companionState.isConnected) "Now Playing" else "Connect")
+                    },
+                    onClick = {
+                        if (companionState.isConnected) {
+                            com.nuvio.app.features.sift.SiftTvCompanionClient.openNowPlaying()
+                        } else {
+                            com.nuvio.app.features.sift.SiftTvCompanionClient.openDevicePicker()
+                        }
+                    },
+                )
+                if (companionState.isConnected) {
+                    SettingsGroupDivider(isTablet = isTablet)
+                    SettingsNavigationRow(
+                        title = "Open TV Remote (D-pad)",
+                        description = "Control Up/Down/Left/Right/OK, Back, Home, and playback on your connected Nuvio TV box.",
+                        enabled = true,
+                        isTablet = isTablet,
+                        trailingContent = { ValueBox(text = "Remote") },
+                        onClick = { com.nuvio.app.features.sift.SiftTvCompanionClient.openTvRemote() },
+                    )
+                }
+            }
+        }
+
+        // 7. Diagnostics
         SettingsSection(title = "Diagnostics", isTablet = isTablet) {
             SettingsGroup(isTablet = isTablet) {
                 SettingsNavigationRow(

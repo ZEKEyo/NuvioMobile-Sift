@@ -31,6 +31,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -155,6 +156,10 @@ object SearchRepository {
         _uiState.value = SearchUiState(isLoading = true)
 
         activeJob = scope.launch {
+            val smartDeferred = async {
+                runCatching { SiftSmartSearch.fetchSmartSections(normalizedQuery) }
+                    .getOrDefault(emptyList())
+            }
             val resultChannel = Channel<IndexedSearchResult>(Channel.UNLIMITED)
             val jobs = loaders.mapIndexed { index, load ->
                 launch {
@@ -189,11 +194,13 @@ object SearchRepository {
             try {
                 for (result in resultChannel) {
                     results[result.index] = result
-                    val sections = results.orderedSections()
-                    if (sections.isNotEmpty()) {
+                    val rawSections = results.orderedSections()
+                    val smartNow = if (smartDeferred.isCompleted) runCatching { smartDeferred.getCompleted() }.getOrDefault(emptyList()) else emptyList()
+                    val merged = composeSmartSearchSections(normalizedQuery, rawSections, smartNow)
+                    if (merged.isNotEmpty()) {
                         _uiState.value = SearchUiState(
                             isLoading = true,
-                            sections = sections,
+                            sections = merged,
                         )
                     }
                 }
@@ -203,9 +210,11 @@ object SearchRepository {
             }
 
             val completedResults = results.filterNotNull()
-            val sections = results.orderedSections()
+            val rawSections = results.orderedSections()
+            val smartSections = runCatching { smartDeferred.await() }.getOrDefault(emptyList())
+            val sections = composeSmartSearchSections(normalizedQuery, rawSections, smartSections)
             val firstFailure = completedResults.firstNotNullOfOrNull { result -> result.error?.let { it.serverMessage() ?: it.message } }
-            val allFailed = completedResults.isNotEmpty() && completedResults.all { it.error != null }
+            val allFailed = completedResults.isNotEmpty() && completedResults.all { it.error != null } && smartSections.isEmpty()
 
             _uiState.value = SearchUiState(
                 isLoading = sections.isEmpty() && hasPendingAddonManifests,
@@ -218,6 +227,27 @@ object SearchRepository {
                 },
                 errorMessage = if (allFailed) firstFailure else null,
             )
+        }
+    }
+
+    private fun composeSmartSearchSections(
+        query: String,
+        addonSections: List<HomeCatalogSection>,
+        smartSections: List<HomeCatalogSection>,
+    ): List<HomeCatalogSection> {
+        val smartItems = smartSections.flatMap { it.items }
+        val bestMatch = SiftSmartSearch.buildUnifiedBestMatchSection(
+            query = query,
+            sections = addonSections,
+            extraSmartItems = smartItems,
+        )
+        return buildList {
+            if (bestMatch != null) add(bestMatch)
+            // Keep dedicated person filmography or structured smart matches right below Best Match
+            smartSections.forEach { section ->
+                if (section.items.isNotEmpty()) add(section)
+            }
+            addAll(addonSections)
         }
     }
 

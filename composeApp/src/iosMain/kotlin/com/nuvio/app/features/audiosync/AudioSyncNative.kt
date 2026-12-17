@@ -15,6 +15,8 @@ class AudioSyncNativeSpotResult(val sampled: Int, val bytes: Long, val failure: 
 
 class AudioSyncNativeTranscript(val tokens: List<String>, val timestamps: List<Double>)
 
+class AudioSyncNativeVisualDetection(val startMs: Long, val endMs: Long, val confidence: Float)
+
 interface AudioSyncNativeRecognizer {
     fun transcribe(samples: NSData, frames: Int): AudioSyncNativeTranscript
 
@@ -63,6 +65,19 @@ interface AudioSyncNativeBridge {
     fun aiProofreaderStatus(): String
 
     fun proofreadDubtitle(instructions: String, prompt: String): String?
+
+    fun scanVisualSceneAhead(
+        url: String,
+        headers: Map<String, String>,
+        startMs: Long,
+        endMs: Long,
+    ): AudioSyncNativeVisualDetection?
+
+    fun grabSeekThumbnail(
+        url: String,
+        headers: Map<String, String>,
+        positionMs: Long,
+    ): NSData?
 }
 
 object AudioSyncNativeRegistry {

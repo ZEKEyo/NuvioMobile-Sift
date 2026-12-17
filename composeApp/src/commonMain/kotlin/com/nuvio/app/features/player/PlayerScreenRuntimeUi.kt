@@ -340,6 +340,52 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
                     .align(Alignment.TopEnd)
                     .padding(top = 18.dp, end = horizontalSafePadding + 18.dp),
             )
+            val siftSettingsNow by com.nuvio.app.features.sift.SiftPreferencesRepository.settings.collectAsStateWithLifecycle()
+            val sceneSkipCensorFn: ((String) -> String)? = remember(siftSettingsNow.removeProfanity, siftSettingsNow.disableProfanityForAnime) {
+                if (siftSettingsNow.effectiveRemoveProfanity(com.nuvio.app.features.sift.dubtitle.DubtitleStatus.isAnimeContent)) {
+                    com.nuvio.app.features.sift.SiftPreferencesRepository.matcher()::censor
+                } else {
+                    null
+                }
+            }
+            LaunchedEffect(displayedPositionMs, siftSettingsNow) {
+                if (siftSettingsNow.sceneSkipEnabled) {
+                    val skipState = com.nuvio.app.features.sift.SiftSceneSkip.tick(
+                        posMs = displayedPositionMs,
+                        settings = siftSettingsNow,
+                        censorFn = sceneSkipCensorFn,
+                    )
+                    if (skipState.pendingAutoSeekMs != null) {
+                        val target = com.nuvio.app.features.sift.SiftSceneSkip.consumePendingAutoSeek()
+                        if (target != null) {
+                            playerController?.seekTo(target)
+                        }
+                    }
+                } else if (com.nuvio.app.features.sift.SiftSceneSkip.state.value.enabled) {
+                    com.nuvio.app.features.sift.SiftSceneSkip.tick(displayedPositionMs, siftSettingsNow, null)
+                }
+            }
+            com.nuvio.app.features.sift.SiftSceneSkipOverlay(
+                controlsVisible = controlsVisible,
+                isInPip = isInPip,
+                onSeekTo = { targetMs -> playerController?.seekTo(targetMs) },
+                onShowToast = { msg -> com.nuvio.app.core.ui.NuvioToastController.show(msg) },
+                censorFn = sceneSkipCensorFn,
+                modifier = Modifier.fillMaxSize(),
+            )
+            val scrubPos = scrubbingPositionMs
+            com.nuvio.app.features.sift.SiftSeekPreviewOverlay(
+                visible = scrubPos != null && !isInPip,
+                sourceUrl = activeSourceUrl,
+                sourceHeaders = activeSourceHeaders,
+                currentPositionMs = playbackSnapshot.positionMs,
+                targetPositionMs = scrubPos ?: displayedPositionMs,
+                durationMs = playbackSnapshot.durationMs,
+                thumbnailsEnabled = siftSettingsNow.seekThumbnails,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 124.dp),
+            )
         }
     }
     Box(modifier = panelModifier) {
@@ -747,7 +793,12 @@ private fun PlayerScreenRuntime.RenderPlayerModals(displayedPositionMs: Long) {
                     preferredSubtitleSelectionApplied = true
                     com.nuvio.app.features.sift.dubtitle.AutoDubtitle.active = true
                     playerController?.clearExternalSubtitleAndSelect(-1)
-                    com.nuvio.app.core.ui.NuvioToastController.show("Auto-generated dubtitle active (AI look-ahead)")
+                    val activeMsg = if (com.nuvio.app.features.sift.dubtitle.DubtitleStatus.isAnimeContent) {
+                        "Auto-generated dubtitle active (AI look-ahead)"
+                    } else {
+                        "AI Live Captions active (look-ahead)"
+                    }
+                    com.nuvio.app.core.ui.NuvioToastController.show(activeMsg)
                     if (hasBurnedInServerSubtitle) clearServerSubtitleTrack()
                 }
             } else {

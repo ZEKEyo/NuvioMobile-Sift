@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.AppIconResource
 import com.nuvio.app.core.ui.NuvioBackButton
 import com.nuvio.app.core.ui.appIconPainter
@@ -181,6 +182,17 @@ internal fun PlayerControlActions(
                     )
                 }
             }
+            val siftSettings by com.nuvio.app.features.sift.SiftPreferencesRepository.settings.collectAsStateWithLifecycle()
+            val endsAtText = if (siftSettings.showFinishTime && playbackSnapshot.durationMs > 0L) {
+                com.nuvio.app.features.sift.siftFormatEndsAt(
+                    positionMs = displayedPositionMs,
+                    durationMs = playbackSnapshot.durationMs,
+                    playbackSpeed = playbackSnapshot.playbackSpeed,
+                    nowEpochMs = com.nuvio.app.features.watchprogress.WatchProgressClock.nowEpochMs(),
+                )
+            } else {
+                null
+            }
             Box(
                 modifier = Modifier.height(48.dp).widthIn(min = 48.dp).clickable(
                     role = Role.Button,
@@ -194,12 +206,22 @@ internal fun PlayerControlActions(
                 ),
                 contentAlignment = Alignment.CenterEnd,
             ) {
-                Text(
-                    text = formatPlaybackRuntime(displayedPositionMs, playbackSnapshot.durationMs, showRemainingTime),
-                    style = MaterialTheme.nuvioTypeScale.bodyMd.copy(fontSize = (metrics.timeSize.value + 2).sp),
-                    color = Color.White.copy(alpha = 0.9f),
-                    maxLines = 1,
-                )
+                androidx.compose.foundation.layout.Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = formatPlaybackRuntime(displayedPositionMs, playbackSnapshot.durationMs, showRemainingTime),
+                        style = MaterialTheme.nuvioTypeScale.bodyMd.copy(fontSize = (metrics.timeSize.value + 2).sp),
+                        color = Color.White.copy(alpha = 0.9f),
+                        maxLines = 1,
+                    )
+                    if (endsAtText != null) {
+                        Text(
+                            text = endsAtText,
+                            style = MaterialTheme.nuvioTypeScale.labelSm.copy(fontSize = 10.sp),
+                            color = Color.White.copy(alpha = 0.72f),
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
     }

@@ -1,4 +1,5 @@
 import ComposeApp
+import CoreGraphics
 import CryptoKit
 import Foundation
 import Libavcodec
@@ -7,6 +8,7 @@ import Libavutil
 import Libswresample
 import Network
 import SherpaOnnxC
+import UIKit
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -170,6 +172,28 @@ final class AudioSyncNativeBridgeImpl: NSObject, AudioSyncNativeBridge {
         }
         #endif
         return nil
+    }
+
+    func scanVisualSceneAhead(
+        url: String,
+        headers: [String: String],
+        startMs: Int64,
+        endMs: Int64
+    ) -> AudioSyncNativeVisualDetection? {
+        guard ProcessInfo.processInfo.thermalState != .serious,
+              ProcessInfo.processInfo.thermalState != .critical else {
+            return nil
+        }
+        return SiftVisualSceneScanner(url: url, headers: headers).scan(startMs: startMs, endMs: endMs)
+    }
+
+    func grabSeekThumbnail(
+        url: String,
+        headers: [String: String],
+        positionMs: Int64
+    ) -> Data? {
+        guard ProcessInfo.processInfo.thermalState != .critical else { return nil }
+        return SiftSeekThumbnailGrabber.grab(url: url, headers: headers, positionMs: positionMs)
     }
 }
 
@@ -909,5 +933,350 @@ private final class AudioSyncModelDownload: NSObject, URLSessionDownloadDelegate
             failure = error.localizedDescription
         }
         finished.signal()
+    }
+}
+
+/// Experimental low-power iOS look-ahead keyframe scanner for Flagship #3 (Adult Content Scene Skipping).
+/// Decodes only I-frames (`AVDISCARD_NONKEY`), inspects raw YUV420P/YUV420P10Luma+Chroma planes with
+/// zero pixel conversion, and requires >= 3 consecutive high skin-exposure frames spanning >= 5 s
+/// (excluding close-up talking faces concentrated in the top third of the frame).
+private final class SiftVisualSceneScanner {
+    private let url: String
+    private let headers: [String: String]
+    private let microseconds = AVRational(num: 1, den: 1_000_000)
+
+    init(url: String, headers: [String: String]) {
+        self.url = url
+        self.headers = headers
+    }
+
+    func scan(startMs: Int64, endMs: Int64) -> AudioSyncNativeVisualDetection? {
+        guard endMs > startMs + 4_000 else { return nil }
+        var formatContext: UnsafeMutablePointer<AVFormatContext>?
+        var options: OpaquePointer?
+        let userAgent = headers.first { $0.key.caseInsensitiveCompare("User-Agent") == .orderedSame }?.value
+        let headerText = headers
+            .filter { $0.key.caseInsensitiveCompare("User-Agent") != .orderedSame }
+            .map { "\($0.key): \($0.value)\r\n" }
+            .joined()
+        if !headerText.isEmpty { av_dict_set(&options, "headers", headerText, 0) }
+        if let userAgent { av_dict_set(&options, "user_agent", userAgent, 0) }
+        av_dict_set(&options, "rw_timeout", "10000000", 0)
+        let opened = avformat_open_input(&formatContext, url, nil, &options)
+        av_dict_free(&options)
+        guard opened >= 0, let context = formatContext else { return nil }
+        defer { avformat_close_input(&formatContext) }
+        guard avformat_find_stream_info(context, nil) >= 0 else { return nil }
+
+        let videoIdx = Int(av_find_best_stream(context, AVMEDIA_TYPE_VIDEO, -1, -1, nil, 0))
+        guard videoIdx >= 0,
+              let stream = context.pointee.streams[videoIdx],
+              let params = stream.pointee.codecpar,
+              let codec = avcodec_find_decoder(params.pointee.codec_id) else {
+            return nil
+        }
+        // Discard all non-video streams to keep I/O minimal.
+        let streamCount = Int(context.pointee.nb_streams)
+        for i in 0..<streamCount where i != videoIdx {
+            context.pointee.streams[i]?.pointee.discard = AVDISCARD_ALL
+        }
+
+        var codecContext = avcodec_alloc_context3(codec)
+        defer { avcodec_free_context(&codecContext) }
+        guard let decoder = codecContext,
+              avcodec_parameters_to_context(decoder, params) >= 0 else {
+            return nil
+        }
+        decoder.pointee.skip_frame = AVDISCARD_NONKEY
+        decoder.pointee.thread_count = 2
+        guard avcodec_open2(decoder, codec, nil) >= 0 else { return nil }
+
+        let startTimeUs: Int64 = context.pointee.start_time != audioSyncNoTimestamp ? context.pointee.start_time : 0
+        let targetUs = startMs * 1_000 + startTimeUs
+        _ = av_seek_frame(context, -1, targetUs, AVSEEK_FLAG_BACKWARD)
+        avcodec_flush_buffers(decoder)
+
+        var packetStorage = av_packet_alloc()
+        var frameStorage = av_frame_alloc()
+        defer {
+            av_packet_free(&packetStorage)
+            av_frame_free(&frameStorage)
+        }
+        guard let packet = packetStorage, let frame = frameStorage else { return nil }
+
+        let timeBase = stream.pointee.time_base
+        var framesDecoded = 0
+        var runStartMs: Int64?
+        var runEndMs: Int64 = 0
+        var runHits = 0
+        var runRatioSum: Double = 0.0
+        var bestStartMs: Int64 = 0
+        var bestEndMs: Int64 = 0
+        var bestConf: Float = 0.0
+
+        while framesDecoded < 24 {
+            if ProcessInfo.processInfo.thermalState == .serious || ProcessInfo.processInfo.thermalState == .critical {
+                break
+            }
+            if av_read_frame(context, packet) < 0 { break }
+            defer { av_packet_unref(packet) }
+            guard Int(packet.pointee.stream_index) == videoIdx else { continue }
+            guard (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0 else { continue }
+
+            let rawTime = packet.pointee.pts != audioSyncNoTimestamp ? packet.pointee.pts : packet.pointee.dts
+            guard rawTime != audioSyncNoTimestamp else { continue }
+            let timeMs = (av_rescale_q(rawTime, timeBase, microseconds) - startTimeUs) / 1_000
+            if timeMs < startMs - 4_000 { continue }
+            if timeMs > endMs + 2_000 { break }
+
+            guard avcodec_send_packet(decoder, packet) >= 0 else { continue }
+            while avcodec_receive_frame(decoder, frame) == 0 {
+                framesDecoded += 1
+                if let score = evaluateSkinExposure(frame) {
+                    if score >= 0.42 {
+                        if runStartMs == nil { runStartMs = timeMs }
+                        runEndMs = timeMs
+                        runHits += 1
+                        runRatioSum += score
+                        if runHits >= 3, let rs = runStartMs, (runEndMs - rs) >= 4_500 {
+                            let conf = Float(min(0.92, (runRatioSum / Double(runHits)) * 1.45))
+                            if conf > bestConf {
+                                bestConf = conf
+                                bestStartMs = rs
+                                bestEndMs = runEndMs
+                            }
+                        }
+                    } else {
+                        runStartMs = nil
+                        runHits = 0
+                        runRatioSum = 0.0
+                    }
+                }
+                av_frame_unref(frame)
+            }
+        }
+
+        if bestConf >= 0.70 && bestEndMs > bestStartMs + 4_000 {
+            return AudioSyncNativeVisualDetection(startMs: bestStartMs, endMs: bestEndMs, confidence: bestConf)
+        }
+        return nil
+    }
+
+    /// Zero-copy YCbCr skin-exposure estimator over the central 70% frame region.
+    /// Rejects close-up talking faces (skin concentrated in top third) and dark/monochrome frames.
+    private func evaluateSkinExposure(_ frame: UnsafeMutablePointer<AVFrame>) -> Double? {
+        let fmt = frame.pointee.format
+        let is8Bit = (fmt == AV_PIX_FMT_YUV420P.rawValue || fmt == AV_PIX_FMT_YUVJ420P.rawValue)
+        let is10Bit = (fmt == AV_PIX_FMT_YUV420P10LE.rawValue)
+        guard is8Bit || is10Bit else { return nil }
+        let width = Int(frame.pointee.width)
+        let height = Int(frame.pointee.height)
+        guard width >= 64, height >= 64,
+              let yPlane = frame.pointee.data.0,
+              let uPlane = frame.pointee.data.1,
+              let vPlane = frame.pointee.data.2 else {
+            return nil
+        }
+        let yStride = Int(frame.pointee.linesize.0)
+        let uStride = Int(frame.pointee.linesize.1)
+        let vStride = Int(frame.pointee.linesize.2)
+        guard yStride > 0, uStride > 0, vStride > 0 else { return nil }
+
+        let cw = width / 2
+        let ch = height / 2
+        let xMin = cw * 15 / 100
+        let xMax = cw * 85 / 100
+        let yMin = ch * 12 / 100
+        let yMax = ch * 92 / 100
+        let topThirdY = ch * 38 / 100
+        let stepX = max(1, (xMax - xMin) / 28)
+        let stepY = max(1, (yMax - yMin) / 18)
+
+        var total = 0
+        var skin = 0
+        var topSkin = 0
+
+        var cy = yMin
+        while cy < yMax {
+            let ly = cy * 2
+            var cx = xMin
+            while cx < xMax {
+                let lx = cx * 2
+                let yVal: Int
+                let cbVal: Int
+                let crVal: Int
+                if is8Bit {
+                    yVal = Int(yPlane[ly * yStride + lx])
+                    cbVal = Int(uPlane[cy * uStride + cx])
+                    crVal = Int(vPlane[cy * vStride + cx])
+                } else {
+                    let yOff = ly * yStride + lx * 2
+                    let uOff = cy * uStride + cx * 2
+                    let vOff = cy * vStride + cx * 2
+                    if lx * 2 + 1 >= yStride || cx * 2 + 1 >= uStride || cx * 2 + 1 >= vStride {
+                        cx += stepX
+                        continue
+                    }
+                    let y10 = Int(yPlane[yOff]) | (Int(yPlane[yOff + 1]) << 8)
+                    let u10 = Int(uPlane[uOff]) | (Int(uPlane[uOff + 1]) << 8)
+                    let v10 = Int(vPlane[vOff]) | (Int(vPlane[vOff + 1]) << 8)
+                    yVal = y10 >> 2
+                    cbVal = u10 >> 2
+                    crVal = v10 >> 2
+                }
+                total += 1
+                // Chai & Ngan YCbCr skin locus (excludes very dark & clipped highlights)
+                if yVal >= 55 && yVal <= 235 && cbVal >= 80 && cbVal <= 125 && crVal >= 135 && crVal <= 172 {
+                    skin += 1
+                    if cy < topThirdY { topSkin += 1 }
+                }
+                cx += stepX
+            }
+            cy += stepY
+        }
+        guard total >= 40, skin > 0 else { return 0.0 }
+        // Close-up talking face filter: if >68% of skin sits in top third, treat as face shot.
+        if Double(topSkin) / Double(skin) > 0.68 { return 0.0 }
+        return Double(skin) / Double(total)
+    }
+}
+
+/// Lightweight single-keyframe seek thumbnail grabber for iOS (224x126 JPEG, zero extra frameworks).
+private enum SiftSeekThumbnailGrabber {
+    static func grab(url: String, headers: [String: String], positionMs: Int64) -> Data? {
+        guard url.lowercased().hasPrefix("http://") || url.lowercased().hasPrefix("https://") else { return nil }
+        var formatContext: UnsafeMutablePointer<AVFormatContext>?
+        var options: OpaquePointer?
+        let userAgent = headers.first { $0.key.caseInsensitiveCompare("User-Agent") == .orderedSame }?.value
+        let headerText = headers
+            .filter { $0.key.caseInsensitiveCompare("User-Agent") != .orderedSame }
+            .map { "\($0.key): \($0.value)\r\n" }
+            .joined()
+        if !headerText.isEmpty { av_dict_set(&options, "headers", headerText, 0) }
+        if let userAgent { av_dict_set(&options, "user_agent", userAgent, 0) }
+        av_dict_set(&options, "rw_timeout", "6000000", 0)
+        let opened = avformat_open_input(&formatContext, url, nil, &options)
+        av_dict_free(&options)
+        guard opened >= 0, let context = formatContext else { return nil }
+        defer { avformat_close_input(&formatContext) }
+        guard avformat_find_stream_info(context, nil) >= 0 else { return nil }
+
+        let videoIdx = Int(av_find_best_stream(context, AVMEDIA_TYPE_VIDEO, -1, -1, nil, 0))
+        guard videoIdx >= 0,
+              let stream = context.pointee.streams[videoIdx],
+              let params = stream.pointee.codecpar,
+              let codec = avcodec_find_decoder(params.pointee.codec_id) else {
+            return nil
+        }
+        let streamCount = Int(context.pointee.nb_streams)
+        for i in 0..<streamCount where i != videoIdx {
+            context.pointee.streams[i]?.pointee.discard = AVDISCARD_ALL
+        }
+
+        var codecContext = avcodec_alloc_context3(codec)
+        defer { avcodec_free_context(&codecContext) }
+        guard let decoder = codecContext,
+              avcodec_parameters_to_context(decoder, params) >= 0 else { return nil }
+        decoder.pointee.skip_frame = AVDISCARD_NONKEY
+        decoder.pointee.thread_count = 2
+        guard avcodec_open2(decoder, codec, nil) >= 0 else { return nil }
+
+        let startTimeUs: Int64 = context.pointee.start_time != audioSyncNoTimestamp ? context.pointee.start_time : 0
+        let targetUs = max(0, positionMs) * 1_000 + startTimeUs
+        _ = av_seek_frame(context, -1, targetUs, AVSEEK_FLAG_BACKWARD)
+        avcodec_flush_buffers(decoder)
+
+        var packetStorage = av_packet_alloc()
+        var frameStorage = av_frame_alloc()
+        defer {
+            av_packet_free(&packetStorage)
+            av_frame_free(&frameStorage)
+        }
+        guard let packet = packetStorage, let frame = frameStorage else { return nil }
+
+        var reads = 0
+        while reads < 120 {
+            reads += 1
+            if av_read_frame(context, packet) < 0 { break }
+            defer { av_packet_unref(packet) }
+            guard Int(packet.pointee.stream_index) == videoIdx else { continue }
+            guard (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0 else { continue }
+            guard avcodec_send_packet(decoder, packet) >= 0 else { continue }
+            if avcodec_receive_frame(decoder, frame) == 0 {
+                defer { av_frame_unref(frame) }
+                return encodeYuvFrameToJpeg(frame, targetW: 224, targetH: 126)
+            }
+        }
+        return nil
+    }
+
+    private static func encodeYuvFrameToJpeg(_ frame: UnsafeMutablePointer<AVFrame>, targetW: Int, targetH: Int) -> Data? {
+        let fmt = frame.pointee.format
+        let is8Bit = (fmt == AV_PIX_FMT_YUV420P.rawValue || fmt == AV_PIX_FMT_YUVJ420P.rawValue)
+        let is10Bit = (fmt == AV_PIX_FMT_YUV420P10LE.rawValue)
+        guard is8Bit || is10Bit else { return nil }
+        let srcW = Int(frame.pointee.width)
+        let srcH = Int(frame.pointee.height)
+        guard srcW >= 32, srcH >= 32,
+              let yPlane = frame.pointee.data.0,
+              let uPlane = frame.pointee.data.1,
+              let vPlane = frame.pointee.data.2 else { return nil }
+        let yStride = Int(frame.pointee.linesize.0)
+        let uStride = Int(frame.pointee.linesize.1)
+        let vStride = Int(frame.pointee.linesize.2)
+        guard yStride > 0, uStride > 0, vStride > 0 else { return nil }
+
+        var rgba = [UInt8](repeating: 255, count: targetW * targetH * 4)
+        for dy in 0..<targetH {
+            let sy = (dy * srcH) / targetH
+            let cy = sy / 2
+            for dx in 0..<targetW {
+                let sx = (dx * srcW) / targetW
+                let cx = sx / 2
+                let yVal: Int
+                let uVal: Int
+                let vVal: Int
+                if is8Bit {
+                    yVal = Int(yPlane[sy * yStride + sx])
+                    uVal = Int(uPlane[cy * uStride + cx]) - 128
+                    vVal = Int(vPlane[cy * vStride + cx]) - 128
+                } else {
+                    if sx * 2 + 1 >= yStride || cx * 2 + 1 >= uStride || cx * 2 + 1 >= vStride {
+                        continue
+                    }
+                    let yOff = sy * yStride + sx * 2
+                    let uOff = cy * uStride + cx * 2
+                    let vOff = cy * vStride + cx * 2
+                    yVal = (Int(yPlane[yOff]) | (Int(yPlane[yOff + 1]) << 8)) >> 2
+                    uVal = ((Int(uPlane[uOff]) | (Int(uPlane[uOff + 1]) << 8)) >> 2) - 128
+                    vVal = ((Int(vPlane[vOff]) | (Int(vPlane[vOff + 1]) << 8)) >> 2) - 128
+                }
+                let c = yVal - 16
+                let r = min(255, max(0, (298 * c + 409 * vVal + 128) >> 8))
+                let g = min(255, max(0, (298 * c - 100 * uVal - 208 * vVal + 128) >> 8))
+                let b = min(255, max(0, (298 * c + 516 * uVal + 128) >> 8))
+                let dst = (dy * targetW + dx) * 4
+                rgba[dst] = UInt8(r)
+                rgba[dst + 1] = UInt8(g)
+                rgba[dst + 2] = UInt8(b)
+                rgba[dst + 3] = 255
+            }
+        }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue)
+        return rgba.withUnsafeMutableBytes { buf -> Data? in
+            guard let ptr = buf.baseAddress,
+                  let ctx = CGContext(
+                      data: ptr,
+                      width: targetW,
+                      height: targetH,
+                      bitsPerComponent: 8,
+                      bytesPerRow: targetW * 4,
+                      space: colorSpace,
+                      bitmapInfo: bitmapInfo.rawValue
+                  ),
+                  let cgImage = ctx.makeImage() else { return nil }
+            return UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.72)
+        }
     }
 }

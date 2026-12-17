@@ -127,6 +127,13 @@ internal object SiftShowKnowledge {
                 )
             }
         }
+        if (!isAnime && !showTitle.isNullOrBlank()) {
+            val titleTerms = extractTitleGlossaryTerms(showTitle)
+            if (titleTerms.isNotEmpty()) {
+                val merged = ((cachedEntry?.cast ?: emptyList()) + titleTerms).distinct()
+                AutoDubtitle.setShowGlossary(merged)
+            }
+        }
         if (needFetch && !showTitle.isNullOrBlank()) {
             scope.launch(Dispatchers.Default) {
                 val names = fetchAniListCast(showTitle)
@@ -281,4 +288,35 @@ internal object SiftShowKnowledge {
             out.toList()
         }.getOrDefault(emptyList())
     }
+
+    /** Extracts distinctive proper-noun-like terms from a non-anime movie/TV title for Parakeet hotwords. */
+    internal fun extractTitleGlossaryTerms(showTitle: String): List<String> {
+        val cleaned = showTitle
+            .replace(Regex("\\(\\d{4}\\)"), " ")
+            .replace(Regex("[^\\p{L}'\\-\\s]"), " ")
+        val out = LinkedHashSet<String>()
+        for (raw in cleaned.split(Regex("\\s+"))) {
+            val token = raw.trim('\'', '-')
+            if (token.length < 4) continue
+            if (!token[0].isUpperCase()) continue
+            val lower = token.lowercase()
+            if (lower in DubtitleScorer.STOP || lower in TITLE_COMMON_WORDS) continue
+            out.add(token)
+        }
+        return out.take(12).toList()
+    }
+
+    private val TITLE_COMMON_WORDS = setOf(
+        "part", "season", "episode", "movie", "film", "series", "show", "volume", "chapter",
+        "story", "tales", "chronicles", "legend", "legends", "world", "earth", "city", "town",
+        "house", "home", "room", "night", "day", "days", "year", "years", "time", "life", "love",
+        "dead", "death", "blood", "fire", "dark", "light", "black", "white", "blue", "red", "green",
+        "gold", "silver", "last", "first", "final", "next", "new", "old", "young", "little", "big",
+        "great", "good", "bad", "true", "real", "secret", "lost", "found", "rise", "fall", "return",
+        "revenge", "war", "wars", "battle", "game", "games", "king", "queen", "prince", "princess",
+        "man", "men", "woman", "women", "girl", "girls", "boy", "boys", "family", "friends", "brothers",
+        "sisters", "father", "mother", "son", "daughter", "doctor", "agent", "captain", "master",
+        "super", "ultra", "mega", "beyond", "inside", "outside", "under", "over", "into", "from",
+        "with", "without", "after", "before", "forever", "never", "always", "everything", "nothing",
+    )
 }

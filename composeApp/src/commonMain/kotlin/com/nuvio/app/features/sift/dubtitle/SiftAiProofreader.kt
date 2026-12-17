@@ -637,4 +637,35 @@ internal object SiftAiProofreader {
         "here's the corrected", "sure,", "certainly,", "note:", "explanation:",
         "cannot assist", "inappropriate", "harmful", "safety",
     )
+
+    private const val SUMMARY_INSTRUCTIONS =
+        "You summarize skipped movie/TV dialogue for a family-friendly viewer. " +
+        "Write ONE or TWO short, family-friendly sentences explaining only the plot-relevant information " +
+        "from the dialogue lines provided. Do not describe graphic or explicit details. " +
+        "If there is no meaningful plot dialogue, reply exactly: No important dialogue was missed."
+
+    /**
+     * Generates a 1–2 sentence family-friendly plot summary of skipped dialogue using the
+     * free on-device Apple Intelligence 3B model (iOS 26+). Returns null if unavailable or refused.
+     */
+    fun summarizeSkippedScene(dialogueLines: List<String>): String? {
+        if (siftAiProofreaderStatus() != "available") return null
+        val useful = dialogueLines
+            .map { it.trim() }
+            .filter { it.length >= 4 && !it.startsWith("[") && !it.startsWith("(") }
+            .take(18)
+        if (useful.isEmpty()) return "No important dialogue was missed."
+        val prompt = buildString {
+            appendLine("Summarize the plot points from these skipped dialogue lines in 1–2 short family-friendly sentences:")
+            useful.forEach { appendLine("- $it") }
+        }
+        val raw = runCatching { runSiftAiProofread(SUMMARY_INSTRUCTIONS, prompt) }.getOrNull()
+            ?.trim()
+            ?.trim('"', '“', '”')
+            ?: return null
+        if (raw.length < 8 || raw.length > 260) return null
+        val lower = raw.lowercase()
+        if (REFUSAL_MARKERS.any { it in lower }) return null
+        return raw
+    }
 }

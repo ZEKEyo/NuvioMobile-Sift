@@ -2151,6 +2151,13 @@ internal fun MainAppContent(
                     .zIndex(15f),
             )
 
+            com.nuvio.app.features.sift.SiftTvCompanionHost(
+                isLocalPlayerActive = navController.currentRoute is PlayerRoute,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(17f),
+            )
+
             NuvioToastHost(
                 modifier = Modifier
                     .align(Alignment.TopCenter)

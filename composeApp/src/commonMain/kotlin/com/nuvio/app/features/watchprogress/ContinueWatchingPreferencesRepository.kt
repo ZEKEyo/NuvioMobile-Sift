@@ -27,7 +27,7 @@ private data class StoredContinueWatchingPreferences(
     @SerialName("sort_mode")
     val sortMode: ContinueWatchingSortMode = ContinueWatchingSortMode.DEFAULT,
     @SerialName("click_action")
-    val clickAction: ContinueWatchingClickAction = ContinueWatchingClickAction.STREAM,
+    val clickAction: ContinueWatchingClickAction = ContinueWatchingClickAction.DETAILS,
 )
 
 object ContinueWatchingPreferencesRepository {

@@ -133,6 +133,39 @@ fun SearchScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var lastRequestedQuery by rememberSaveable { mutableStateOf<String?>(null) }
     var observedOfflineState by remember { mutableStateOf(false) }
+    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
+    var advancedFilter by remember { mutableStateOf(SiftSmartSearch.AdvancedDiscoverFilter()) }
+    var savedDiscoveries by remember { mutableStateOf(SiftSmartSearch.loadSavedDiscoveries()) }
+    var smartDiscoverItems by remember { mutableStateOf<List<MetaPreview>>(emptyList()) }
+    var smartDiscoverLoading by remember { mutableStateOf(false) }
+
+    LaunchedEffect(advancedFilter, watchedUiState.watchedKeys, fullyWatchedSeriesKeys) {
+        if (!advancedFilter.isActive()) {
+            smartDiscoverItems = emptyList()
+            smartDiscoverLoading = false
+            return@LaunchedEffect
+        }
+        smartDiscoverLoading = true
+        delay(250)
+        val fetched = runCatching {
+            SiftSmartSearch.discoverWithFilter(
+                rawFilter = advancedFilter,
+                watchedKeys = watchedUiState.watchedKeys,
+                fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
+            )
+        }.getOrDefault(emptyList())
+        smartDiscoverItems = if (fetched.isNotEmpty()) {
+            fetched
+        } else {
+            SiftSmartSearch.filterItemsLocally(
+                items = discoverUiState.items,
+                rawFilter = advancedFilter,
+                watchedKeys = watchedUiState.watchedKeys,
+                fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
+            )
+        }
+        smartDiscoverLoading = false
+    }
     val discoverInFocus by remember(query, listState) {
         derivedStateOf {
             query.isBlank() && listState.firstVisibleItemIndex > 0
@@ -306,6 +339,59 @@ fun SearchScreen(
                     )
                 }
             }
+            item(key = "sift_advanced_discover_bar") {
+                SiftAdvancedDiscoverBar(
+                    expanded = advancedExpanded,
+                    onToggleExpanded = { advancedExpanded = !advancedExpanded },
+                    filter = advancedFilter,
+                    onFilterChange = { advancedFilter = it },
+                    savedDiscoveries = savedDiscoveries,
+                    onSaveDiscovery = {
+                        savedDiscoveries = SiftSmartSearch.saveDiscovery(advancedFilter)
+                    },
+                    onApplySaved = { saved ->
+                        advancedFilter = saved
+                    },
+                    onRemoveSaved = { label ->
+                        savedDiscoveries = SiftSmartSearch.removeSavedDiscovery(label)
+                    },
+                    onReset = {
+                        advancedFilter = SiftSmartSearch.AdvancedDiscoverFilter()
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+            if (advancedFilter.isActive()) {
+                val effectiveDiscover = discoverUiState.copy(
+                    items = smartDiscoverItems,
+                    isLoading = smartDiscoverLoading,
+                    nextSkip = null,
+                    emptyStateReason = if (!smartDiscoverLoading && smartDiscoverItems.isEmpty()) {
+                        DiscoverEmptyStateReason.NoResults
+                    } else null,
+                )
+                discoverContent(
+                    state = effectiveDiscover,
+                    isSourceLoading = false,
+                    columns = discoverColumns,
+                    networkCondition = networkStatusUiState.condition,
+                    onTypeSelected = { selected ->
+                        val mapped = if (selected.equals("series", true) || selected.equals("tv", true)) "series" else "movie"
+                        advancedFilter = advancedFilter.copy(mediaType = mapped)
+                    },
+                    onCatalogSelected = SearchRepository::selectDiscoverCatalog,
+                    onGenreSelected = { genre ->
+                        advancedFilter = advancedFilter.copy(genreKey = genre?.lowercase())
+                    },
+                    onRetry = {
+                        advancedFilter = advancedFilter.copy()
+                    },
+                    watchedKeys = watchedUiState.watchedKeys,
+                    fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
+                    onPosterClick = onPosterClick,
+                    onPosterLongClick = onPosterLongClick,
+                )
+            } else {
                 discoverContent(
                     state = discoverUiState,
                     isSourceLoading = addonManifestsLoading,
@@ -330,6 +416,7 @@ fun SearchScreen(
                     onPosterClick = onPosterClick,
                     onPosterLongClick = onPosterLongClick,
                 )
+            }
             } else {
                 val normalizedQuery = query.trim()
                 val isWaitingForSearch = normalizedQuery.isNotBlank() && lastRequestedQuery != normalizedQuery

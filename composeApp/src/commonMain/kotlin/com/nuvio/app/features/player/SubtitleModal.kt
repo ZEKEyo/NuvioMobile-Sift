@@ -99,17 +99,28 @@ fun SubtitleModal(
     val siftSettings by SiftPreferencesRepository.settings.collectAsStateWithLifecycle()
     val lastUsedRevision by SiftLastUsed.revision.collectAsStateWithLifecycle()
     val autoDubtitleActive by com.nuvio.app.features.sift.dubtitle.AutoDubtitle.isActiveFlow.collectAsStateWithLifecycle()
-    val effectiveAddonSubtitles = remember(addonSubtitles, siftSettings.dubtitles, autoDubtitleActive) {
-        val includeAutoDub = siftSettings.dubtitles || autoDubtitleActive
-        if (includeAutoDub && addonSubtitles.none { it.url == com.nuvio.app.features.sift.dubtitle.AutoDubtitle.URL }) {
-            listOf(com.nuvio.app.features.sift.dubtitle.AutoDubtitle.ADDON_SUBTITLE) + addonSubtitles
+    val isAnimeContent = DubtitleStatus.isAnimeContent
+    val aiCaptionSubtitle = remember(isAnimeContent) {
+        com.nuvio.app.features.sift.dubtitle.AutoDubtitle.addonSubtitle(isAnimeContent)
+    }
+    val speechModelReady = remember(visible) { com.nuvio.app.features.sift.isSiftSpeechModelReady() }
+    val effectiveAddonSubtitles = remember(
+        addonSubtitles,
+        siftSettings.dubtitles,
+        autoDubtitleActive,
+        speechModelReady,
+        aiCaptionSubtitle,
+    ) {
+        val includeAiCaptions = siftSettings.dubtitles || autoDubtitleActive || speechModelReady
+        if (includeAiCaptions && addonSubtitles.none { it.url == com.nuvio.app.features.sift.dubtitle.AutoDubtitle.URL }) {
+            listOf(aiCaptionSubtitle) + addonSubtitles
         } else {
             addonSubtitles
         }
     }
     val effectiveSelectedAddonSubtitle = selectedAddonSubtitle
         ?: effectiveAddonSubtitles.findSelectedAddon(selectedAddonSubtitleId)
-        ?: if (autoDubtitleActive) com.nuvio.app.features.sift.dubtitle.AutoDubtitle.ADDON_SUBTITLE else null
+        ?: if (autoDubtitleActive) aiCaptionSubtitle else null
     val playbackLanguageKey = selectedSubtitleLanguageKey(
         subtitleTracks = subtitleTracks,
         selectedSubtitleIndex = selectedSubtitleIndex,

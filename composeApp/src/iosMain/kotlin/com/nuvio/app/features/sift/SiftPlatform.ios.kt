@@ -3,6 +3,8 @@ package com.nuvio.app.features.sift
 import com.nuvio.app.features.audiosync.AudioSyncNativeRegistry
 import com.nuvio.app.features.audiosync.IosAsrModel
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.usePinned
 import platform.Foundation.NSCachesDirectory
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileSize
@@ -68,3 +70,28 @@ internal actual fun siftAiProofreaderStatus(): String =
 
 internal actual fun runSiftAiProofread(instructions: String, prompt: String): String? =
     AudioSyncNativeRegistry.bridge?.proofreadDubtitle(instructions, prompt)
+
+internal actual fun siftFormatLocalClock(epochMs: Long): String = runCatching {
+    val formatter = platform.Foundation.NSDateFormatter().apply {
+        dateStyle = platform.Foundation.NSDateFormatterNoStyle
+        timeStyle = platform.Foundation.NSDateFormatterShortStyle
+    }
+    val date = platform.Foundation.NSDate(timeIntervalSinceReferenceDate = (epochMs / 1000.0) - 978307200.0)
+    formatter.stringFromDate(date)
+}.getOrDefault("")
+
+@OptIn(ExperimentalForeignApi::class)
+internal actual fun siftGrabSeekThumbnailJpeg(
+    url: String,
+    headers: Map<String, String>,
+    positionMs: Long,
+): ByteArray? {
+    val data = AudioSyncNativeRegistry.bridge?.grabSeekThumbnail(url, headers, positionMs) ?: return null
+    val len = data.length.toInt()
+    if (len <= 0) return null
+    val bytes = ByteArray(len)
+    kotlinx.cinterop.usePinned(bytes) { pinned ->
+        platform.posix.memcpy(pinned.addressOf(0), data.bytes, data.length)
+    }
+    return bytes
+}

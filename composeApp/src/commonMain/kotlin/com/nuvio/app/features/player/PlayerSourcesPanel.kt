@@ -9,7 +9,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -18,6 +20,8 @@ import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.features.sift.SiftLastUsed
 import com.nuvio.app.features.sift.SiftPreferencesRepository
 import com.nuvio.app.features.sift.SiftStreamOrdering
+import com.nuvio.app.features.sift.SiftStreamSort
+import com.nuvio.app.features.streams.SiftStreamSortFilterBar
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamsUiState
 import nuvio.composeapp.generated.resources.Res
@@ -46,6 +50,14 @@ fun PlayerSourcesPanel(
     val siftSettings by SiftPreferencesRepository.settings.collectAsStateWithLifecycle()
     val lastUsedRevision by SiftLastUsed.revision.collectAsStateWithLifecycle()
     val showKey = SiftLastUsed.currentShowKey
+    var sortMode by remember(visible, showKey) { mutableStateOf(SiftStreamSort.DEFAULT) }
+    var selectedBadges by remember(visible, showKey) { mutableStateOf(emptySet<String>()) }
+    val badgeOptions = remember(streamsUiState, selectedBadges) {
+        SiftStreamOrdering.availableBadgeOptions(streamsUiState, selectedBadges)
+    }
+    val totalUnfiltered = remember(streamsUiState) {
+        streamsUiState.filteredGroups.sumOf { it.streams.size }
+    }
     val orderedStreamsUiState = remember(
         streamsUiState,
         showKey,
@@ -55,6 +67,8 @@ fun PlayerSourcesPanel(
         siftSettings.preferDubSources,
         siftSettings.lastUsed,
         lastUsedRevision,
+        sortMode,
+        selectedBadges,
     ) {
         SiftStreamOrdering.applyToUiState(
             uiState = streamsUiState,
@@ -64,7 +78,12 @@ fun PlayerSourcesPanel(
             wantedEpisode = currentEpisode,
             preferDubSources = siftSettings.preferDubSources,
             rememberLastUsed = siftSettings.lastUsed,
+            sortMode = sortMode,
+            selectedBadges = selectedBadges,
         )
+    }
+    val matchedCount = remember(orderedStreamsUiState) {
+        orderedStreamsUiState.filteredGroups.sumOf { it.streams.size }
     }
     val contentLabel = if (currentSeason != null && currentEpisode != null) {
         buildString {
@@ -115,7 +134,25 @@ fun PlayerSourcesPanel(
                 onRefresh = onReload,
             )
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(8.dp))
+
+            SiftStreamSortFilterBar(
+                sortMode = sortMode,
+                onSortModeSelected = { sortMode = it },
+                badgeOptions = badgeOptions,
+                selectedBadges = selectedBadges,
+                onToggleBadge = { key ->
+                    selectedBadges = if (key in selectedBadges) selectedBadges - key else selectedBadges + key
+                },
+                onClearAll = {
+                    sortMode = SiftStreamSort.DEFAULT
+                    selectedBadges = emptySet()
+                },
+                matchedStreamCount = matchedCount,
+                totalStreamCount = totalUnfiltered,
+            )
+
+            Spacer(Modifier.height(10.dp))
 
             PlayerStreamList(
                 streamsUiState = orderedStreamsUiState,
