@@ -236,7 +236,7 @@ object SiftStreamOrdering {
                     if (key.isEmpty() || key == "last used") continue
                     if (seenFusion.add(key)) {
                         fusionCounts[key] = (fusionCounts[key] ?: 0) + 1
-                        fusionLabels.putIfAbsent(key, label)
+                        if (key !in fusionLabels) fusionLabels[key] = label
                     }
                 }
                 val seenVirtual = HashSet<String>()
@@ -244,7 +244,7 @@ object SiftStreamOrdering {
                     val key = normalizeBadgeKey(tag)
                     if (seenVirtual.add(key)) {
                         virtualCounts[key] = (virtualCounts[key] ?: 0) + 1
-                        virtualLabels.putIfAbsent(key, tag)
+                        if (key !in virtualLabels) virtualLabels[key] = tag
                     }
                 }
             }

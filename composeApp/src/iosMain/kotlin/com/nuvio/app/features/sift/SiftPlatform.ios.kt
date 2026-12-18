@@ -4,6 +4,7 @@ import com.nuvio.app.features.audiosync.AudioSyncNativeRegistry
 import com.nuvio.app.features.audiosync.IosAsrModel
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.convert
 import kotlinx.cinterop.usePinned
 import platform.Foundation.NSCachesDirectory
 import platform.Foundation.NSFileManager
@@ -12,6 +13,7 @@ import platform.Foundation.NSNumber
 import platform.Foundation.NSSearchPathForDirectoriesInDomains
 import platform.Foundation.NSThread
 import platform.Foundation.NSUserDomainMask
+import platform.posix.memcpy
 
 internal actual fun siftSleepMs(ms: Long) {
     if (ms > 0L) NSThread.sleepForTimeInterval(ms.toDouble() / 1000.0)
@@ -88,10 +90,11 @@ internal actual fun siftGrabSeekThumbnailJpeg(
 ): ByteArray? {
     val data = AudioSyncNativeRegistry.bridge?.grabSeekThumbnail(url, headers, positionMs) ?: return null
     val len = data.length.toInt()
+    val src = data.bytes ?: return null
     if (len <= 0) return null
     val bytes = ByteArray(len)
-    kotlinx.cinterop.usePinned(bytes) { pinned ->
-        platform.posix.memcpy(pinned.addressOf(0), data.bytes, data.length)
+    bytes.usePinned { pinned ->
+        memcpy(pinned.addressOf(0), src, len.convert())
     }
     return bytes
 }
