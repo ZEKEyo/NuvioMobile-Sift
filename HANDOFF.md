@@ -1,6 +1,6 @@
 # Nuvio Sift for iPhone: handoff (read this first)
 
-Context for any developer or AI agent picking up the iPhone side of Sift. Last updated 2026-12-17.
+Context for any developer or AI agent picking up the iPhone side of Sift. Last updated 2026-12-18.
 
 This repo is `ZEKEyo/NuvioMobile-Sift`, a fork of NuvioMedia/NuvioMobile. **Work on branch `cmp-rewrite`, the default; `main` is legacy.**
 
@@ -10,7 +10,7 @@ The main project, with its features, rules and priorities, lives in **`ZEKEyo/Nu
 An unofficial Nuvio fork with three flagship features:
 1. **Profanity filter.** Censors subtitles and mutes profanity.
 2. **Dubtitles.** Matches English subtitles to the English dub audio (plus built-in MKV scoring, AI Auto-Dubtitle, and shared Vercel cache).
-3. **Scene skipping.** Built and batched for `ios-sift-27` / `sift-27` (4-layer detection, 3 actions, community hub + free on-device Apple Intelligence missed-dialogue summary).
+3. **Scene skipping.** Live in `ios-sift-28` / `sift-27` (4-layer detection, 3 actions, community hub + free on-device Apple Intelligence missed-dialogue summary).
 
 All three are on Android TV (with Scene skipping planned). **The iPhone app has full feature parity with Android TV live in `ios-sift-15`** (profanity censoring, word-exact muting, dubtitles with corner meter + zero-overhead embedded MKV scoring + AI Auto-Dubtitle `.srt` export & shared Vercel cache, anime dub & quality ordering, Last used badge & memory, in-app diagnostics, Sift version stamp, and full Sift settings).
 
@@ -37,8 +37,8 @@ All three are on Android TV (with Scene skipping planned). **The iPhone app has 
 - **`update-store-source.yml`** is gated to the upstream repo (`if: github.repository == 'NuvioMedia/NuvioMobile'`), so it doesn't run here.
 - **Xcode 26.6 lacked the iOS 27 APIs this code uses.** That is why the workflow uses the `xcode-27` runner.
 
-## Current state (2026-12-17)
-- **Batched locally for `ios-sift-27` (Phases 1–4 + Continue Watching + ReSeq Companion Remote — 100% parity with TV `sift-27`, ready when owner says "push"):**
+## Current state (2026-12-18)
+- **LIVE in `ios-sift-28` (100% parity with TV `sift-27`, commit `709f6575`, run #28 `50199324359`, mirrored to `ZEKEyo/NuvioTV-Sift` Releases as `ios-sift-28` + `ios-latest`):**
   - **Phase 1 — AI Live Captions for regular Movies & TV + Source Selector Sort & Multi-Badge AND Filter (`AutoDubtitle.kt`, `SubtitleModal.kt`, `SiftShowKnowledge.kt`, `SiftStreamOrdering.kt`, `SiftStreamSortFilterBar.kt`, `StreamsScreen.kt`, `StreamsTabletLayout.kt`, `PlayerSourcesPanel.kt`):**
     - Offers on-device AI transcription as **"AI Live Captions"** (never "dubtitle") on non-anime Movies & TV while anime keeps **"Auto-generated dubtitle (AI)"**, and seeds title proper nouns into Parakeet Pro hotwords.
     - Interactive Sort chips (**Smart**, **Dual Audio**, **Quality**, **Size ↓**, **Size ↑**, **Most Badges**) + multi-select Badge chips (strict **AND** logic) across Mobile, Tablet, and in-player Sources panel.
@@ -162,9 +162,9 @@ All three are on Android TV (with Scene skipping planned). **The iPhone app has 
   - **Verification:** All new & existing unit tests pass via `.\gradlew.bat :composeApp:testAndroidHostTest`, and `git diff composeApp/src/iosMain/ iosApp/` audited line-by-line with zero new C/Swift interop symbols.
 
 ## Next priorities, in order
-1. **Test `ios-sift-15` on iPhone 17 Pro:** verify zero-overhead built-in MKV subtitle scoring & 80–100% auto-switch (with 4 s meter fade-out), AI Auto-Dubtitle live look-ahead & `.srt` export/shared Vercel cache upload, updated `sift-nuvio.vercel.app/configure` (optional free SubDL & Wyzie API keys), reactive `LAST USED` badge updates, `±10 s` skip behavior, hidden timestamp chapter titles, and default settings.
-2. **Deeper cleanup & optimization pass** across both `NuvioMobile-Sift` and `NuvioTV-Sift`.
-3. **Optional:** mirror iPhone releases to NuvioTV-Sift's releases page (needs a PAT secret from the owner).
+1. **Test `ios-sift-28` (iPhone 17 Pro) & `sift-27` (Android TV):** verify Phases 1–4 (AI Live Captions, Source Sort & Multi-Badge AND Filter, Scene Skipping + `sift-nuvio.vercel.app/scenes`, Finish Time / Dead Link Skip / Seek Preview Thumbnails, Unified Smart Search + Advanced Discover) and ReSeq 2.0 Phone ↔ TV Companion Remote.
+2. **Phase 5:** Enhanced Account Sync.
+3. **Phase 6:** Full Nuvio + IPTV merge (`NuvioPlusIPTV` / `NuvioPlusIPTV-IOS` reference forks).
 
 ## Paused
 - **Apple TV (tvOS).** The owner has no Apple TV to test on.
